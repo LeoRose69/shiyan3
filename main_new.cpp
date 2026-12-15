@@ -358,9 +358,13 @@ void send_modbus_command(uint8_t Index, uint32_t data) {
 
 }
 
-//设置数字输出状态
+//设置数字输出状态(DO1-8, 对象0x6200:01, bit0~bit7 = Q1.0~Q1.7)
 void set_msc_digital_output(uint8_t out1_state) {
     EC_WRITE_U8(domain1_pd + msc_offset.write_output_1_8, out1_state);
+}
+//设置第二组数字输出(DO2-8, 对象0x6200:02, bit0~bit7 = Q4.0~Q4.7)
+void set_msc_digital_output_2(uint8_t out2_state) {
+    EC_WRITE_U8(domain1_pd + msc_offset.write_output_9_16, out2_state);
 }
 void set_gripper_digital_output(uint8_t out2_state) {
     EC_WRITE_U8(domain1_pd + gripper_offset.write_output1, out2_state);
@@ -439,6 +443,9 @@ void check_slave_config_states(ec_slave_config_t* sc, int i)
 
 /****************************************************************************/
 
+// MSC 数字输出使能标志: 0=未处理, 1=待写使能, 2=已使能完成
+int flag_io_msc = 0;
+
 void cyclic_task()
 {
     static uint16_t command = 0x004F;//用来帮助判断状态字的值
@@ -453,12 +460,58 @@ void cyclic_task()
             exec_min_ns = 0, exec_max_ns = 0;
     #endif
 
+    // MSC 数字输出使能: 创建 SDO 请求句柄(对象 0x2000:01, 从站0)
+    ec_sdo_request_t* sdo_request_msc = ecrt_slave_config_create_sdo_request(sc[0], 0x2000, 0x01, 2);
+    if (!sdo_request_msc) {
+        fprintf(stderr, "Failed to create SDO request for MSC\n");
+    }
+
     // get current time
     clock_gettime(CLOCK_TO_USE, &wakeupTime);
 
     while (1) {
         wakeupTime = timespec_add(wakeupTime, cycletime);
         clock_nanosleep(CLOCK_TO_USE, TIMER_ABSTIME, &wakeupTime, NULL);
+
+        // MSC 数字输出使能: 必须持续重发 0xFFFF 到 SDO 0x2000:01, 输出级才保持打开
+        // (只写一次会超时掉回, 端子回到低电平; 所以这里每当上一笔完成就立即再发一笔)
+        if (flag_io_msc == 0 &&
+            flag[0] && flag[1] && flag[2] && flag[3] &&
+            flag[4] && flag[5] && flag[6] && flag[7]) {
+            flag_io_msc = 1;   // 8个从站全部 operational, 开始持续使能
+        }
+        static int dbg_sdo_state = -1;   // 记录最近一次 SDO 请求状态, 供诊断打印
+        if (flag_io_msc >= 1 && sdo_request_msc) {
+            ec_request_state_t sdo_state = ecrt_sdo_request_state(sdo_request_msc);
+            dbg_sdo_state = (int)sdo_state;
+            if (sdo_state != EC_REQUEST_BUSY) {
+                // 空闲或上一笔已完成 -> 立即再发一笔 0xFFFF
+                uint8_t* sdo_data = ecrt_sdo_request_data(sdo_request_msc);
+                EC_WRITE_U16(sdo_data, 0xFFFF);
+                ecrt_sdo_request_write(sdo_request_msc);
+                if (flag_io_msc == 1) {
+                    printf("MSC SDO 0x2000:01 <- 0xFFFF (digital output enabled, keep refreshing)\n");
+                    flag_io_msc = 2;   // 只打印一次, 之后静默持续重发
+                }
+            }
+        }
+
+        // ===== 诊断: 在实时线程里硬写 DO0=高 (0x01, 老师验证过的那一路) =====
+        // SDO 状态值: 1=BUSY 2=SUCCESS 3=ERROR (ec_request_state_t)
+        {
+            static int dbg_cnt = 0;
+            if (flag_io_msc == 2) {
+                EC_WRITE_U8(domain1_pd + msc_offset.write_output_1_8, 0x01);
+            }
+            if (++dbg_cnt >= 1000) {   // 约每秒一次 (1kHz)
+                dbg_cnt = 0;
+                printf("[DBG] flag_io_msc=%d  PowerStatus=%d  SDO_state=%d(1忙/2成功/3错误)  flags=%d%d%d%d%d%d%d%d  写DO0? %s\n",
+                       flag_io_msc, (int)PowerStatus, dbg_sdo_state,
+                       flag[0],flag[1],flag[2],flag[3],flag[4],flag[5],flag[6],flag[7],
+                       (flag_io_msc==2) ? "是" : "否");
+            }
+        }
+        // ================================================================
 
         // Write application time to master
         //
@@ -528,15 +581,15 @@ void cyclic_task()
         }
         else { // do this at 1 Hz
             counter = FREQUENCY*2;
-            printf("Inc %d %d %d %d %d %d \n", actualInc[0], actualInc[1], actualInc[2], actualInc[3], actualInc[4], actualInc[5]);
+            // printf("Inc %d %d %d %d %d %d \n", actualInc[0], actualInc[1], actualInc[2], actualInc[3], actualInc[4], actualInc[5]);
             // check for master state (optional)
             check_master_state();
             // check for slave configuration state(s)
             for (int i = 0; i < 8; i++)//检查从站
             {
                 check_slave_config_states(sc[i], i);
-                cout<<flag[0]<<" "<<flag[1]<<" "<<flag[2]<<" "<<flag[3]<<" "<<flag[4]<<" "<<flag[5]<<" "<<flag[6]<<" "<<flag[7]<<" ";
-                printf("*************\n");
+                // cout<<flag[0]<<" "<<flag[1]<<" "<<flag[2]<<" "<<flag[3]<<" "<<flag[4]<<" "<<flag[5]<<" "<<flag[6]<<" "<<flag[7]<<" ";
+                // printf("*************\n");
             }
 
             if (!PowerStatus && NeedPowerOn)
@@ -1279,6 +1332,91 @@ void test_robot_move_demo()
 }
 
 
+// ================== 实验三：IO 电磁阀控制 ==================
+// 数字输出 -> 高电平 -> 电磁阀开；低电平 -> 电磁阀闭
+// 本实验四路全接在第一组 DO0~DO3 上, 用 set_msc_digital_output 一个字节即可:
+//   bit0(0x01)=DO0=Q1.0 装工具   bit1(0x02)=DO1=Q1.1 卸工具
+//   bit2(0x04)=DO2=Q4.0 吸气     bit3(0x08)=DO3=Q4.1 关吸气
+#define PULSE_MS 1000    // 电磁阀脉冲保持时间(ms)
+
+// 清掉全部输出，保证初始/收尾都是安全的低电平
+void io_all_off()
+{
+    set_msc_digital_output(0x00);
+    set_msc_digital_output_2(0x00);
+}
+
+// 保持当前第一组输出字节的状态(便于逐位叠加/排查)
+static uint8_t g_do_state = 0x00;
+
+void io_write_state(uint8_t state)
+{
+    g_do_state = state;
+    set_msc_digital_output(g_do_state);
+    std::cout << "[IO] 当前输出字节 = 0x"
+              << std::hex << (int)g_do_state << std::dec
+              << " (bit0..bit3: "
+              << ((g_do_state>>0)&1) << ((g_do_state>>1)&1)
+              << ((g_do_state>>2)&1) << ((g_do_state>>3)&1) << ")" << std::endl;
+}
+
+void io_control_test()
+{
+    io_all_off();
+    g_do_state = 0x00;
+    int cmd = -1;
+    while (true)
+    {
+        std::cout << "\n==== IO 电磁阀控制 ====" << std::endl;
+        std::cout << " 1: 安装工具 (Q1.0 / DO0) 置位保持" << std::endl;
+        std::cout << " 2: 卸载工具 (Q1.1 / DO1) 置位保持" << std::endl;
+        std::cout << " 3: 吸盘吸气 (Q4.0 / DO2) 置位保持" << std::endl;
+        std::cout << " 4: 关闭吸气 (Q4.1 / DO3) 置位保持" << std::endl;
+        std::cout << " 9: 排查模式 - 手动输入字节值(十进制,如 1 2 4 8)" << std::endl;
+        std::cout << " 0: 全部输出清零并退出" << std::endl;
+        std::cout << "请输入指令(置位后再按同号或0清零): ";
+        if (!(std::cin >> cmd)) break;
+
+        switch (cmd)
+        {
+        case 1:
+            std::cout << "[IO] 安装工具 Q1.0 -> ON (DO0, 保持)" << std::endl;
+            io_write_state(0x01);
+            break;
+        case 2:
+            std::cout << "[IO] 卸载工具 Q1.1 -> ON (DO1, 保持)" << std::endl;
+            io_write_state(0x02);
+            break;
+        case 3:
+            std::cout << "[IO] 吸盘吸气 Q4.0 -> ON (DO2, 保持)" << std::endl;
+            io_write_state(0x04);
+            break;
+        case 4:
+            std::cout << "[IO] 关闭吸气 Q4.1 -> ON (DO3, 保持)" << std::endl;
+            io_write_state(0x08);
+            break;
+        case 9:
+        {
+            int raw = 0;
+            std::cout << "  输入要写入的字节值(0~255): ";
+            if (std::cin >> raw)
+                io_write_state((uint8_t)raw);
+            break;
+        }
+        case 0:
+            io_all_off();
+            g_do_state = 0x00;
+            std::cout << "[IO] 全部输出已清零，退出" << std::endl;
+            return;
+        default:
+            std::cout << "无效指令" << std::endl;
+            break;
+        }
+    }
+    io_all_off();
+}
+// ========================================================
+
 void test_robot_func()//机器人运行
 {
 	///设置DH参数
@@ -1385,19 +1523,26 @@ void test_robot_func()//机器人运行
 
 
     print_current_pos(motor_pa.encoder);
-    if (!PowerStatus) ///判断使能状态
-		NeedPowerOn = 1;			  ///开启使能
-    while(!PowerStatus)
-    {
-    sleep(1);
-    }
-    NeedPowerOn=1;
-    sleep(5);
-    //joint_move_test();
-    //move_my_traj_test();
-    test_robot_move_demo();
-    //start_roscomm();
-    sleep(100);
+
+    // ===== 实验三：IO 电磁阀控制 =====
+    // 必须先给伺服上电: 数字输出端子的 24V 功率电经由"驱动器使能"的安全回路供给,
+    // 不上电时输出组拿不到 24V, 端子悬空在 ~18V, SDO/PDO 写什么都没用。
+    // 上电后机械臂只是带电保持(抱闸松开)、不发运动指令, 本身不会移动。
+    // *** 安全: 急停放手边, 周围无人无障碍 ***
+    if (!PowerStatus) NeedPowerOn = 1;      // 请求上电
+    while (!PowerStatus) { sleep(1); }       // 等上电流程走完(cyclic_task 里的 flag2 状态机)
+    NeedPowerOn = 1;
+    sleep(5);                                // 等输出组 24V 稳定
+
+    // ===== 诊断模式: 不进菜单, 由 cyclic_task 实时线程一直把 DO1 写成高(0x02) =====
+    // 使能完成后 DO1 端子应一直是 24V。拿万用表量 DO1, 看是否 24V。
+    printf("\n*** 诊断: DO1 已由实时线程硬写为高电平, 请用万用表量 DO1 端子 (预期 24V) ***\n");
+    printf("*** 此过程约 120 秒, 期间 DO1 一直保持高 ***\n\n");
+    // io_control_test();                    // 菜单暂时关闭, 验证完再开
+
+    // --- 实验二运动 demo，本实验不用 ---
+    // test_robot_move_demo();
+    sleep(120);
 }
 
 int StartEC()
@@ -1432,6 +1577,12 @@ int StartEC()
         if (ecrt_slave_config_pdos(sc[i], EC_END, device3_syncs))
         {
             fprintf(stderr, "Failed to configure slave %d PDOs.\n", i);
+            return -1;
+        }
+        // MSC 数字输出使能寄存器初始化(配置期置0, 运行期再用SDO写0xFFFF打开输出级)
+        if (ecrt_slave_config_sdo16(sc[i], 0x2000, 0x01, 0x0000))
+        {
+            fprintf(stderr, "Failed to configure SDO 0x2000:0x01\n");
             return -1;
         }
        }

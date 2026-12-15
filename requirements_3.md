@@ -24,15 +24,15 @@
  
 1.	硬件连接：
 
- 
+ ![alt text](image-1.png)
 图1
- 
+  ![alt text](image.png)
 图2 a)
- 
+ ![alt text](image-2.png)
 图2 b)
- 
+ ![alt text](image-3.png)
 图3
- 
+![alt text](image-4.png)
 图4
 
 图1为控制柜后面的I/O口，图3为电磁阀，通过图4中的导线与控制柜I/O口连接，可对照图2的说明选择合适的端口接线。
