@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>机器人控制面板</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        html { overflow-x: hidden; }
+
+        body {
+            font-family: "Microsoft YaHei", Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+            overflow-x: hidden;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 1200px;
+            margin: 0 auto;
+            min-width: 0;
+        }
+
+        h1 {
+            color: white;
+            text-align: center;
+            margin-bottom: 30px;
+            font-size: 2em;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+        }
+
+        .card {
+            background: white;
+            border-radius: 12px;
+            padding: 25px;
+            margin-bottom: 20px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            overflow: hidden;
+        }
+
+        .card h2 {
+            color: #333;
+            margin-bottom: 20px;
+            border-bottom: 3px solid #667eea;
+            padding-bottom: 10px;
+        }
+
+        /* 状态指示灯 */
+        .status-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px 16px;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+
+        .status-indicator {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            min-width: 0;
+        }
+
+        .led {
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            border: 2px solid #ccc;
+        }
+
+        .led.on {
+            background: #4ade80;
+            box-shadow: 0 0 10px #4ade80;
+            border-color: #22c55e;
+        }
+
+        .led.off {
+            background: #ef4444;
+            box-shadow: 0 0 10px #ef4444;
+            border-color: #dc2626;
+        }
+
+        /* 关节角度表格 */
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        th, td {
+            padding: 12px;
+            text-align: center;
+            border: 1px solid #e5e7eb;
+        }
+
+        th {
+            background: #f3f4f6;
+            font-weight: 600;
+            color: #374151;
+        }
+
+        td {
+            font-family: 'Courier New', monospace;
+            font-size: 1.1em;
+            color: #1f2937;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* 按钮 */
+        .btn-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 15px;
+            margin-top: 20px;
+        }
+
+        button {
+            flex: 1;
+            min-width: 0;
+            padding: 15px 30px;
+            font-size: 1.1em;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.3s;
+            font-weight: 600;
+        }
+
+        button:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(0,0,0,0.3);
+        }
+
+        button:active {
+            transform: translateY(0);
+        }
+
+        .btn-power-on {
+            background: #10b981;
+            color: white;
+        }
+
+        .btn-power-on:hover {
+            background: #059669;
+        }
+
+        .btn-power-off {
+            background: #ef4444;
+            color: white;
+        }
+
+        .btn-power-off:hover {
+            background: #dc2626;
+        }
+
+        /* 运动/示教/IO 控件 */
+        .btn-move { background: #2563eb; color: white; }
+        .btn-move:hover { background: #1d4ed8; }
+        .btn-stop { background: #dc2626; color: white; }
+        .btn-stop:hover { background: #b91c1c; }
+        .btn-io { background: #0891b2; color: white; }
+        .btn-io:hover { background: #0e7490; }
+        .btn-small { padding: 8px 14px; font-size: 0.9em; flex: none; }
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
+            gap: 12px;
+            margin: 12px 0;
+        }
+        .field { min-width: 0; }
+        .field label { display: block; font-size: 0.85em; color: #6b7280; margin-bottom: 4px; }
+        .field input, .field select {
+            width: 100%;
+            min-width: 0;
+            box-sizing: border-box;
+            padding: 8px;
+            border: 1px solid #d1d5db;
+            border-radius: 6px;
+            font-size: 1em;
+        }
+        .jog-row {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 6px 0;
+        }
+        .jog-row .jog-name { width: 78px; flex: none; font-weight: 600; color: #374151; }
+        .jog-row button { flex: 1; padding: 10px 0; }
+        .hint { font-size: 0.85em; color: #6b7280; margin-top: 8px; line-height: 1.6; }
+        .error-text { color: #dc2626; font-weight: 600; margin-top: 10px; min-height: 1.2em; }
+        .cmd-text { color: #374151; margin-top: 6px; min-height: 1.2em; }
+        .teach-list { margin: 10px 0; padding-left: 22px; line-height: 1.9; }
+        .teach-list button { padding: 2px 10px; font-size: 0.85em; margin-left: 10px; }
+        .hidden { display: none !important; }
+
+        /* 连接状态 (必须写在下方窄屏媒体查询之前, 否则手机上 top 与 bottom 同时生效会把徽标拉成满屏高竖条) */
+        .connection-status {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 10px 20px;
+            border-radius: 20px;
+            background: rgba(0,0,0,0.7);
+            color: white;
+            font-size: 0.9em;
+            z-index: 1000;
+        }
+
+        /* 窄屏 (手机) 适配: 收紧边距、徽标移右下角避免压标题、表格字号缩小 */
+        @media (max-width: 520px) {
+            body { padding: 12px; }
+            .card { padding: 18px 14px; }
+            h1 { font-size: 1.4em; }
+            .connection-status { top: auto; bottom: 12px; right: 12px; font-size: 0.8em; padding: 6px 10px; }
+            td { font-size: 0.78em; padding: 8px 4px; }
+            th { font-size: 0.8em; padding: 8px 2px; }
+            .coord-label { font-size: 0.8em; }
+            button { padding: 12px 8px; font-size: 1em; }
+            .jog-row .jog-name { width: 52px; flex: none; }
+            .status-indicator { flex: 1 1 40%; }
+            .btn-group button { flex: 1 1 120px; }
+            .field { min-width: 0; }
+            .coord-value { font-size: 1.15em; }
+            .coord-grid { gap: 8px; }
+            .btn-group .btn-small { flex: 1 1 140px; }
+            .teach-list { overflow-wrap: anywhere; }
+        }
+
+        button:disabled {
+            background: #9ca3af;
+            cursor: not-allowed;
+            opacity: 0.6;
+        }
+
+        /* 坐标显示 */
+        .coord-grid {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 15px;
+        }
+
+        .coord-item {
+            min-width: 0;
+            background: #f9fafb;
+            padding: 15px 8px;
+            border-radius: 8px;
+            text-align: center;
+        }
+
+        .coord-label {
+            font-size: 0.9em;
+            color: #6b7280;
+            margin-bottom: 5px;
+        }
+
+        .coord-value {
+            font-size: 1.5em;
+            font-weight: 700;
+            color: #667eea;
+            font-family: 'Courier New', monospace;
+        }
+
+    </style>
+</head>
+<body>
+    <!-- 连接状态指示 -->
+    <div class="connection-status" id="connStatus">● 连接中...</div>
+
+    <div class="container">
+        <h1>🤖 六轴机器人控制面板</h1>
+
+        <!-- 系统状态卡片 -->
+        <div class="card">
+            <h2>系统状态</h2>
+            <div class="status-row">
+                <div class="status-indicator">
+                    <span class="led" id="ledPower"></span>
+                    <span>伺服电源</span>
+                </div>
+                <div class="status-indicator">
+                    <span class="led" id="ledMoving"></span>
+                    <span>运动中</span>
+                </div>
+                <div class="status-indicator">
+                    <span class="led" id="ledBusy"></span>
+                    <span>执行命令中</span>
+                </div>
+                <div class="status-indicator">
+                    <span class="led" id="ledDemo"></span>
+                    <span>演示模式</span>
+                </div>
+            </div>
+
+            <div class="btn-group">
+                <button class="btn-power-on" id="btnPowerOn">⚡ 上电</button>
+                <button class="btn-power-off" id="btnPowerOff">🔌 下电</button>
+            </div>
+        </div>
+
+        <!-- 关节角度卡片 -->
+        <div class="card">
+            <h2>关节角度 (度)</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>关节1</th>
+                        <th>关节2</th>
+                        <th>关节3</th>
+                        <th>关节4</th>
+                        <th>关节5</th>
+                        <th>关节6</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td id="joint0">--</td>
+                        <td id="joint1">--</td>
+                        <td id="joint2">--</td>
+                        <td id="joint3">--</td>
+                        <td id="joint4">--</td>
+                        <td id="joint5">--</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- 末端坐标卡片 -->
+        <div class="card">
+            <h2>末端位姿 (XYZ 米 / 姿态角 度)</h2>
+            <div class="coord-grid">
+                <div class="coord-item">
+                    <div class="coord-label">X 轴</div>
+                    <div class="coord-value" id="toolX">--</div>
+                </div>
+                <div class="coord-item">
+                    <div class="coord-label">Y 轴</div>
+                    <div class="coord-value" id="toolY">--</div>
+                </div>
+                <div class="coord-item">
+                    <div class="coord-label">Z 轴</div>
+                    <div class="coord-value" id="toolZ">--</div>
+                </div>
+            </div>
+            <div class="coord-grid" style="margin-top:15px">
+                <div class="coord-item">
+                    <div class="coord-label">偏航 Yaw (绕 Z)</div>
+                    <div class="coord-value" id="toolYaw">--</div>
+                </div>
+                <div class="coord-item">
+                    <div class="coord-label">俯仰 Pitch (绕 Y)</div>
+                    <div class="coord-value" id="toolPitch">--</div>
+                </div>
+                <div class="coord-item">
+                    <div class="coord-label">横滚 Roll (绕 X)</div>
+                    <div class="coord-value" id="toolRoll">--</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 末端运动卡片: 回零 + 目标移动 -->
+        <div class="card">
+            <h2>末端运动</h2>
+            <div class="btn-group">
+                <button class="btn-move" id="btnHome">⌂ 回到机械零位</button>
+                <button class="btn-move" id="btnCandle">回到蜡烛位</button>
+                <button class="btn-stop" id="btnStop">■ 停止</button>
+            </div>
+            <div class="hint">机械零位 = 示教器实测零位姿态, 本站关节角 (0,0,90,0,-90,0)。示教器读数: X=539.1mm、Y=207.0mm、Z=230.8mm (含工具法兰偏移; 本站模型法兰坐标约 X=494、Y=191、Z=258.5mm)。蜡烛位 = 六关节全 0°, 是编码器零点标定的参考位, 不是机械零位。运动前请确认: 机器人已上电、周围无障碍物、急停在手边。</div>
+
+            <div class="form-grid">
+                <div class="field">
+                    <label>移动方式</label>
+                    <select id="moveMode">
+                        <option value="movej">关节运动 MoveJ</option>
+                        <option value="movel">直线运动 MoveL</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label id="speedLabel">速度 % (MoveJ: 1~100)</label>
+                    <input type="number" id="moveSpeed" value="30" step="5" min="1" max="100">
+                </div>
+            </div>
+
+            <div id="jointsInputs" class="form-grid"></div>
+
+            <div id="xyzInputs" class="form-grid hidden">
+                <div class="field"><label>X (mm)</label><input type="number" id="inX" step="1"></div>
+                <div class="field"><label>Y (mm)</label><input type="number" id="inY" step="1"></div>
+                <div class="field"><label>Z (mm)</label><input type="number" id="inZ" step="1"></div>
+            </div>
+            <div id="rpyInputs" class="form-grid hidden">
+                <div class="field"><label>偏航 Yaw (度)</label><input type="number" id="inYaw" step="1"></div>
+                <div class="field"><label>俯仰 Pitch (度)</label><input type="number" id="inPitch" step="1"></div>
+                <div class="field"><label>横滚 Roll (度)</label><input type="number" id="inRoll" step="1"></div>
+            </div>
+            <div class="hint" id="movelHint">MoveL: 沿基坐标系直线走到目标 XYZ; 姿态角三个都填才生效 (全空 = 保持当前姿态), 运动中姿态从当前值插补到目标值。距离太远或不可达时会被安全检查拒绝 (先用 MoveJ 靠近, 再小步 MoveL)。</div>
+
+            <div class="btn-group">
+                <button class="btn-move btn-small" id="btnFillCurrent">填入当前位姿</button>
+                <button class="btn-move" id="btnMove">移动到目标</button>
+            </div>
+            <div class="cmd-text" id="currentCmd"></div>
+            <div class="error-text" id="lastError"></div>
+        </div>
+
+        <!-- Jog 卡片 -->
+        <div class="card">
+            <h2>手动 Jog (关节 / 笛卡尔步进)</h2>
+            <div class="form-grid">
+                <div class="field">
+                    <label>Jog 方式</label>
+                    <select id="jogMode">
+                        <option value="joint" selected>关节步进</option>
+                        <option value="cart">笛卡尔步进</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label id="jogSpeedLabel">速度 %</label>
+                    <input type="number" id="jogSpeed" value="20" step="5" min="1" max="100">
+                </div>
+            </div>
+
+            <div id="jointJogPanel">
+                <div class="form-grid">
+                    <div class="field">
+                        <label>步长 (度)</label>
+                        <select id="jogStep">
+                            <option value="0.5">0.5°</option>
+                            <option value="1" selected>1°</option>
+                            <option value="5">5°</option>
+                            <option value="10">10°</option>
+                            <option value="30">30°</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="jogRows"></div>
+            </div>
+
+            <div id="cartJogPanel" class="hidden">
+                <div class="form-grid">
+                    <div class="field">
+                        <label>平移步长 (mm)</label>
+                        <select id="cartStepMm">
+                            <option value="1">1 mm</option>
+                            <option value="5" selected>5 mm</option>
+                            <option value="10">10 mm</option>
+                            <option value="20">20 mm</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label>旋转步长 (度)</label>
+                        <select id="cartStepDeg">
+                            <option value="1">1°</option>
+                            <option value="5" selected>5°</option>
+                            <option value="10">10°</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="cartJogRows"></div>
+            </div>
+            <div class="hint" id="jogHint">每点一次按钮 = 该关节往对应方向走一个步长 (其他关节不动)。大步长请先小步试。</div>
+        </div>
+
+        <!-- 示教卡片 -->
+        <div class="card">
+            <h2>示教与回放</h2>
+            <div class="form-grid">
+                <div class="field"><label>点名</label><input type="text" id="teachName" placeholder="如: 取料点 (可留空)"></div>
+                <div class="field">
+                    <label>回放方式</label>
+                    <select id="teachKind">
+                        <option value="movej">MoveJ 关节运动</option>
+                        <option value="movel">MoveL 直线运动</option>
+                    </select>
+                </div>
+                <div class="field"><label>速度</label><input type="number" id="teachSpeed" value="30" step="5" min="1" max="100"></div>
+            </div>
+            <div class="btn-group">
+                <button class="btn-move btn-small" id="btnTeachRecord">● 记录当前位姿为示教点</button>
+            </div>
+            <ol class="teach-list" id="teachList"></ol>
+            <div class="btn-group">
+                <button class="btn-move" id="btnTeachPlay">▶ 按顺序回放全部</button>
+                <button class="btn-stop btn-small" id="btnTeachClear">清空全部</button>
+            </div>
+            <div class="hint">流程: 手动 Jog/移动到目标位置 → 记录为示教点 → 重复记录多个点 → 点回放, 机器人依次执行 (点间不回零位)。回放已限速 (上限 30), 且机器人没到达上一点时会停下并报错。点会保存到工控机的 teach_points.txt, 重启不丢。</div>
+        </div>
+
+        <!-- IO 卡片 -->
+        <div class="card">
+            <h2>数字 IO (MSC 输出)</h2>
+            <div class="btn-group">
+                <button class="btn-io btn-small" data-io="install_tool">安装工具 Q1.0</button>
+                <button class="btn-io btn-small" data-io="unload_tool">卸载工具 Q1.1</button>
+                <button class="btn-io btn-small" data-io="suction_on">吸气开 Q4.0 (保持)</button>
+                <button class="btn-io btn-small" data-io="suction_off">吸气关 Q4.1 (脉冲)</button>
+                <button class="btn-io btn-small" data-io="clear">全部清零</button>
+            </div>
+            <div class="hint">当前 MSC 输出字节: <b id="mscOut">0x00</b>。下周优先调试运动功能, IO 在运动通了之后再接 (需伺服已上电, 输出级才有 24V)。</div>
+        </div>
+    </div>
+
+    <!-- 引入逻辑脚本 -->
+    <script src="app.js?v=3"></script>
+</body>
+</html>

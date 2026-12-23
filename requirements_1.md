@@ -40,27 +40,27 @@
  
 ## 【准备】
 进入埃斯顿控制器系统，将机器人末端工具卸载下来，将机器人运动至蜡烛位，即6个关节坐标为（0,0,0,0,0,0），如下图所示
- ![alt text](image-5.png)
+ ![alt text](assets/screenshots/image-5.png)
 
 ## 1.	硬件连接：
 上位机共六个网线接口选择一个进行接入
- ![alt text](image-6.png)
+ ![alt text](assets/screenshots/image-6.png)
 
 控制柜进行如下连接（将左下角红框的线拔下接到右上角红框位置）：
 
-  ![alt text](image-7.png)
-  ![alt text](image-8.png)
+  ![alt text](assets/screenshots/image-7.png)
+  ![alt text](assets/screenshots/image-8.png)
 
 
 ## 2. 软件环境：
 修改配置文件，文件位于工控机上/etc/sysconfig/ethercat 
  
-![alt text](image-9.png)
+![alt text](assets/screenshots/image-9.png)
 
 1) 设置REBIND_NICS。寻找 EtherCAT 网络接口，填写在MASTER0_DEVICE对应位置。打开终端，输入lspci指令，再输入ifconfig指令
  
- ![alt text](image-10.png)
- ![alt text](image-11.png)
+ ![alt text](assets/screenshots/image-10.png)
+ ![alt text](assets/screenshots/image-11.png)
 
 
 
@@ -70,11 +70,11 @@
 
 
 配置后如下图（此图为示例，需要填写的参数以自己工控机查到的参数为准）：
- ![alt text](image-12.png)
+ ![alt text](assets/screenshots/image-12.png)
 
 
 4) 连接验证 
- ![alt text](image-13.png)
+ ![alt text](assets/screenshots/image-13.png)
 可以看到MT-MSR1616A已经连接，说明伺服系统进行线路的连接。
 
 # 5.	实验关键程序介绍
@@ -144,7 +144,7 @@ int StartEC()
 }
 
 ## 2、确定单圈编码器值
- ![alt text](image-14.png)
+ ![alt text](assets/screenshots/image-14.png)
 
 【注意】修改程序后要点“保存”，然后才能运行新的程序。
 当机械臂在上图位置时（注意：如果机器人此时不在该位置，需要用示教器将其运动到此位置后再进行下一步操作。），编译运行test.out。根据print_current_pos(motor_pa.encoder)函数输出结果确定单圈编码器值，填入。（填写pos_offset_inc的值）

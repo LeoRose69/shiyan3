@@ -12,13 +12,13 @@
 
 控制柜背面的 IO 端子与电磁阀的对应关系如下：
 
-| 端子 | 功能 |
-|------|------|
-| Q1.0 | 安装工具 |
-| Q1.1 | 卸载工具 |
-| Q4.0 | 吸盘吸气 |
-| Q4.1 | 关闭吸盘吸气 |
-| N24-1 | 公共地线 |
+| 端子    | 功能     |
+| ----- | ------ |
+| Q1.0  | 安装工具   |
+| Q1.1  | 卸载工具   |
+| Q4.0  | 吸盘吸气   |
+| Q4.1  | 关闭吸盘吸气 |
+| N24-1 | 公共地线   |
 
 接线时有两点需要注意。一是图中标出的若干成对端子需要短接，漏接会导致对应的输出组没有供电。二是四个电磁阀共用一条地线，回到 N24-1。接线完成后、运行程序之前，按指导书的要求先请老师或助教检查一遍，接反或短路会直接损坏输出端口。
 
@@ -50,18 +50,18 @@ uint16_t g_msc_out = 0x00;  // 当前希望输出的值（菜单设置）
 // 在StartEC()初始化时，先配置SDO寄存器为0
 int StartEC() {
     // ... (省略EtherCAT主站初始化代码)
-    
+
     // 配置MSC的SDO寄存器（配置阶段，写入0x0000）
     if (ecrt_slave_config_sdo16(sc[0], 0x2000, 0x01, 0x0000)) {
         fprintf(stderr, "Failed to configure SDO 0x2000:0x01\n");
         return -1;
     }
-    
+
     // 激活主站后，创建SDO请求句柄（运行期使用）
     ecrt_master_activate(master);
     ec_sdo_request_t* sdo_request_msc = 
         ecrt_slave_config_create_sdo_request(sc[0], 0x2000, 0x01, 2);
-    
+
     // 启动周期任务
     cyclic_task();
 }
@@ -70,9 +70,9 @@ int StartEC() {
 void cyclic_task() {
     while (1) {
         // ... (EtherCAT收发帧)
-        
+
         count_++;
-        
+
         // SDO使能状态机
         if (flag_io == 1) {
             // 写入使能值 0xFFFF
@@ -82,18 +82,18 @@ void cyclic_task() {
             ecrt_sdo_request_write(sdo_request_msc);
             flag_io = 2;  // 切换到正常输出状态
         }
-        
+
         if (flag_io == 2) {
             // 写入实际输出字（来自菜单）
             set_msc_digital_output(g_msc_out);
-            
+
             // 每1000个周期（约1秒）重新刷新使能
             if (count_ >= 1000) {
                 count_ = 0;
                 flag_io = 1;  // 触发下次SDO写入
             }
         }
-        
+
         // ... (发送PDO数据)
     }
 }
@@ -126,12 +126,12 @@ void set_msc_digital_output(uint16_t value) {
 void test_robot_func() {
     int choice = 0;
     flag_io = 1;  // 启动IO使能状态机
-    
+
     // 确保伺服已上电（输出组24V供电的前提）
     if (!PowerStatus) NeedPowerOn = 1;
     while (!PowerStatus) sleep(1);
     sleep(2);  // 等待输出组电压稳定
-    
+
     while (1) {
         printf("\n=== Digital IO Control ===\n");
         printf("1. Install tool (Q1.0)\n");
@@ -140,7 +140,7 @@ void test_robot_func() {
         printf("4. Suction OFF (Q4.1)\n");
         printf("0. Exit\n");
         scanf("%d", &choice);
-        
+
         switch (choice) {
             case 1:  // 安装工具（脉冲1秒）
                 g_msc_out = 0x01;  // Q1.0=1
@@ -195,19 +195,19 @@ bool plan_line_move(double dx, double dy, double dz,
     MatrixXd T0;
     g_general_6s->calc_forward_kin(q0, T0);
     VectorXd c0 = g_general_6s->tr_2_MCS(T0);
-    
+
     VectorXd c1 = c0;
     c1(0) += dx; c1(1) += dy; c1(2) += dz;  // 目标位姿
-    
+
     g_general_6s->move_line_interp(c1, c0, q0, 0, 0, 0.001, 50, 450, 450, 100, traj);
-    
+
     if (traj.empty() || traj.size() % 6 != 0) {
         printf("[PLAN] 失败: 轨迹生成失败\n");
         return false;
     }
-    
+
     const size_t n = traj.size() / 6;
-    
+
     // 2. 检查一：起点连续性（轨迹第一个点应等于当前角度）
     double maxJump0 = 0;
     for (int j = 0; j < 6; j++) {
@@ -218,7 +218,7 @@ bool plan_line_move(double dx, double dy, double dz,
         printf("[PLAN] 失败: 起点跳变%.3f度 > 1度\n", maxJump0);
         return false;
     }
-    
+
     // 3. 检查二：相邻点速度（单周期最大变化）
     double maxStep = 0;
     for (size_t k = 1; k < n; k++) {
@@ -231,7 +231,7 @@ bool plan_line_move(double dx, double dy, double dz,
         printf("[PLAN] 失败: 单步变化%.4f度/ms（可能逆解跳支）\n", maxStep);
         return false;
     }
-    
+
     // 4. 检查三：总位移（任何关节的总变化量）
     double maxDev = 0;
     for (int j = 0; j < 6; j++) {
@@ -242,19 +242,19 @@ bool plan_line_move(double dx, double dy, double dz,
         printf("[PLAN] 失败: 关节总变化%.1f度 > 60度\n", maxDev);
         return false;
     }
-    
+
     // 5. 检查四：终点精度（正解验证）
     VectorXd qe(6);
     for (int j = 0; j < 6; j++) qe(j) = traj[(n-1)*6+j];
     MatrixXd Te;
     g_general_6s->calc_forward_kin(qe, Te);
     double perr = sqrt(pow(Te(0,3)-c1(0),2) + pow(Te(1,3)-c1(1),2) + pow(Te(2,3)-c1(2),2));
-    
+
     if (perr > 0.002) {  // 2mm阈值
         printf("[PLAN] 失败: 终点误差%.1fmm > 2mm\n", perr*1000);
         return false;
     }
-    
+
     duration_s = n * 0.001;
     printf("[PLAN] 通过: %lu点 %.1fs 起跳%.3f° 最大速%.3f°/ms 最大变%.1f° 终差%.1fmm\n",
            n, duration_s, maxJump0, maxStep, maxDev, perr*1000);
@@ -283,34 +283,40 @@ bool plan_line_move(double dx, double dy, double dz,
 **排查过程（长达数小时）**：
 
 **阶段一：怀疑PDO映射**
+
 - 检查 `domain1_regs` 里MSC模块的PDO配置，对照手册，输出对象0x7000:0x01确认无误。
 - 尝试写不同的值：0x01、0x02、0x04、0x08，所有位都试了，电压始终18V。
 - 结论：PDO映射应该没问题，但写入不生效。
 
 **阶段二：怀疑接线**
+
 - 拆开端子，重新插拔，确认接触良好。
 - 换了另一个端子（从Q1.0换到Q1.1），电压仍然18V。
 - 用万用表蜂鸣档测通断，线路导通正常。
 - 结论：硬件连接没问题。
 
 **阶段三：怀疑伺服未上电**
+
 - 检查 `PowerStatus` 标志，确实为1（已上电）。
 - 控制柜面板指示灯显示绿色，伺服处于使能状态。
 - 但想起老师提过"输出组的24V经过安全回路"，尝试让机器人实际运动一小段（给一个很小的关节角），运动正常，说明伺服确实上电了。
 - 结论：不是伺服的问题。
 
 **阶段四：对照教师示例代码**
+
 - 教师提供的demo程序在同一台机器上能正常输出24V，说明硬件是好的。
 - 逐段对比教师代码和自己的代码，发现大部分结构一样。
 - 关键差异出现在初始化部分：教师代码在 `StartEC()` 里有一行 `ecrt_slave_config_sdo16(sc[0], 0x2000, 0x01, 0x0000)`。我的代码里没有这行，因为以为SDO配置是可选的。
 - 加上这行后重新编译运行，电压仍然18V。
 
 **阶段五：发现周期性刷新机制**
+
 - 仔细阅读教师代码的 `cyclic_task`，发现了一个细节：有一个 `flag_io` 状态机，大约每秒会重新写一次SDO寄存器0x2000:0x01，写的值是0xFFFF。
 - 而我的代码只在初始化时写了一次0x0000，之后就再也没碰过这个寄存器。
 - 意识到这可能是关键：MSC模块的输出使能不是"写一次永久有效"，而是需要周期性维持。
 
 **阶段六：实现并验证**
+
 - 参照教师代码，在周期任务里加入状态机，每1000个周期（约1秒）写一次0xFFFF到0x2000:0x01。
 - 重新编译运行，选择菜单选项1（安装工具），万用表测量DO0端子：**24.1V**！
 - 再测试其他端子，全部正常输出24V。
@@ -321,6 +327,7 @@ bool plan_line_move(double dx, double dy, double dz,
 **解决方案**：在实时循环中增加两态状态机，状态1写SDO使能，状态2正常写PDO输出并计数，满1000个周期后回到状态1。
 
 **收获**：
+
 1. 工业IO模块的使能机制可能比想象的复杂，不是"配置一次就行"。
 2. 万用表是调试硬件接口的第一工具，软件里的变量值正确不代表硬件端子上有电压。
 3. 参考能工作的示例代码，不仅要看配置部分，还要看运行时是否有周期性的维护动作。

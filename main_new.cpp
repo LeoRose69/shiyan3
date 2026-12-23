@@ -1466,12 +1466,12 @@ void test_robot_func()//机器人运行
 	// 240.235291 282.285461 66.478271 48.540344 225.788269 143.937378
     // 170.746765 350.859375 133.239441 279.904175 101.445007 11.054993 
 	// 零点标定：在蜡烛位(各关节真实角=0)读到的 Inc 换算所得，使 current_pos 归零
-	motor_pa.encoder.singleTurnEncoder[0] = -229.130859;
-	motor_pa.encoder.singleTurnEncoder[1] = -48.622742;
-	motor_pa.encoder.singleTurnEncoder[2] = -47.213745;
-	motor_pa.encoder.singleTurnEncoder[3] = -124.280777;
-	motor_pa.encoder.singleTurnEncoder[4] = 27.108078;
-	motor_pa.encoder.singleTurnEncoder[5] = -111.982956;
+	motor_pa.encoder.singleTurnEncoder[0] = 39.702530; // 新臂蜡烛位标定; 旧值 -229.130859
+	motor_pa.encoder.singleTurnEncoder[1] = 142.877884; // 旧值 -48.622742
+	motor_pa.encoder.singleTurnEncoder[2] = 70.585785; // 旧值 -47.213745
+	motor_pa.encoder.singleTurnEncoder[3] = -5.778122; // 旧值 -124.280777
+	motor_pa.encoder.singleTurnEncoder[4] = -29.757156; // 旧值 27.108078
+	motor_pa.encoder.singleTurnEncoder[5] = 18.001099; // 旧值 -111.982956
 	
 	/*
 	motor_pa.encoder.singleTurnEncoder[0] = 0;

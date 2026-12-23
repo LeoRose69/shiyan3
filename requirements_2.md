@@ -53,7 +53,7 @@ FUNCTION hdinit(a1 AS INTEGER,a2 AS INTEGER,a3 AS INTEGER,a4 AS INTEGER)
 
 首先注意DH的建立，注意关节转动的正负方向要和下图中的建立方法一致（即实验一的坐标系方向），即，motor_pa.encoder.direction的值可能需要修改。
  
-![alt text](image-15.png)
+![alt text](assets/screenshots/image-15.png)
 
 埃斯顿机器人程序包含1个BASIC程序，2个库文件。分别为机器人运动控制程序“main.cpp”、机器人库文件“general_6s.cpp”和“axis.cpp”
 

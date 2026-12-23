@@ -1,0 +1,21 @@
+编译指令：
+g++ -std=c++11 -O2 -pthread -I. main_new.cpp general_6s_new.cpp axis.cpp roscomm.cpp -o test.out -lrt /usr/lib/x86_64-linux-gnu/libethercat.so.1
+
+ethercat问题：
+sudo /etc/init.d/ethercat restart
+
+检查状态：
+sudo ethercat master
+sudo ethercat slaves
+
+看主站状态：
+sudo /etc/init.d/ethercat status
+
+
+实验四的编译指令：
+
+g++ -std=c++11 -O2 -pthread -I. \
+    web_control.cpp general_6s_new.cpp axis.cpp roscomm.cpp \
+    -o web_robot.out \
+    -lrt /usr/lib/x86_64-linux-gnu/libethercat.so.1
+
