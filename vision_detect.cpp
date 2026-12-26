@@ -189,27 +189,35 @@ bool VisionDetector::init() {
     }
     ret = MV_CC_CreateHandle(&impl_->handle, impl_->devices.pDeviceInfo[index]);
     if (ret != MV_OK) {
-        last_error_ = "相机CreateHandle失败";
+        char errmsg[256];
+        snprintf(errmsg, sizeof(errmsg), "CreateHandle失败，错误码: 0x%08x", ret);
+        last_error_ = errmsg;
         impl_->handle = NULL;
         return false;
     }
     ret = MV_CC_OpenDevice(impl_->handle);
     if (ret != MV_OK) {
-        last_error_ = "相机OpenDevice失败";
+        char errmsg[256];
+        snprintf(errmsg, sizeof(errmsg), "OpenDevice失败，错误码: 0x%08x", ret);
+        last_error_ = errmsg;
         MV_CC_DestroyHandle(impl_->handle);
         impl_->handle = NULL;
         return false;
     }
     ret = MV_CC_SetEnumValue(impl_->handle, "TriggerMode", 0);
     if (ret != MV_OK) {
-        last_error_ = "相机设置连续采集失败";
+        char errmsg[256];
+        snprintf(errmsg, sizeof(errmsg), "SetEnumValue(TriggerMode)失败，错误码: 0x%08x", ret);
+        last_error_ = errmsg;
         MV_CC_DestroyHandle(impl_->handle);
         impl_->handle = NULL;
         return false;
     }
     ret = MV_CC_StartGrabbing(impl_->handle);
     if (ret != MV_OK) {
-        last_error_ = "相机StartGrabbing失败";
+        char errmsg[256];
+        snprintf(errmsg, sizeof(errmsg), "StartGrabbing失败，错误码: 0x%08x", ret);
+        last_error_ = errmsg;
         MV_CC_DestroyHandle(impl_->handle);
         impl_->handle = NULL;
         return false;
@@ -355,12 +363,20 @@ bool VisionDetector::detect(int desired_shape, VisionResult& out) {
         return false;
     }
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->handle) {
+        out.error = "相机句柄为空";
+        last_error_ = out.error;
+        return false;
+    }
+    printf("[DEBUG] 取图前句柄: %p, inited=%d\n", impl_->handle, impl_->inited);
     MV_FRAME_OUT_INFO_EX info;
     std::memset(&info, 0, sizeof(info));
     int ret = MV_CC_GetImageForBGR(impl_->handle, impl_->buffer.data(),
-                                   (unsigned int)impl_->buffer.size(), &info, 1500);
+                                   (unsigned int)impl_->buffer.size(), &info, 5000);
     if (ret != MV_OK) {
-        out.error = "相机取图超时或失败";
+        char errmsg[256];
+        snprintf(errmsg, sizeof(errmsg), "相机取图失败，错误码: 0x%08x", ret);
+        out.error = errmsg;
         last_error_ = out.error;
         return false;
     }
