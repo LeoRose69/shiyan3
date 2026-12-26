@@ -1,0 +1,7 @@
+lsusb -t
+ip -br addr
+g++ -std=c++11 -O2 -pthread -DHAVE_VISION=1 -I. -I/opt/MVS/include web_control.cpp vision_detect.cpp \
+  general_6s_new.cpp axis.cpp roscomm.cpp -o web_robot.out \
+  -lrt /usr/lib/x86_64-linux-gnu/libethercat.so.1 \
+  -L/opt/MVS/lib/64 -Wl,-rpath,/opt/MVS/lib/64 -lMvCameraControl \
+  $(pkg-config --cflags --libs opencv4)

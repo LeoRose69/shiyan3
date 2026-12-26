@@ -4,11 +4,10 @@ const PORT = 9223;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 const SHOTS = [
-    { w: 1400, h: 2800, file: '.verify_tmp/shot_desktop_r13.png' },
-    { w: 400, h: 3400, file: '.verify_tmp/shot_mobile_r13.png' },
-    { w: 400, h: 3400, file: '.verify_tmp/shot_mobile_movel_r13.png', movel: true },
-    { w: 1400, h: 3400, file: '.verify_tmp/shot_desktop_cart_r13.png', cart: true },
-    { w: 400, h: 4200, file: '.verify_tmp/shot_mobile_cart_r13.png', cart: true },
+    { w: 1400, h: 3400, file: '.verify_tmp/shot_desktop_r15.png' },
+    { w: 400, h: 3800, file: '.verify_tmp/shot_mobile_r15.png' },
+    { w: 1400, h: 3400, file: '.verify_tmp/shot_desktop_vision_r15.png', vision: true },
+    { w: 400, h: 4000, file: '.verify_tmp/shot_mobile_vision_r15.png', vision: true },
 ];
 
 async function getWs() {
@@ -50,6 +49,10 @@ async function getWs() {
         if (s.cart) {
             await send('Runtime.evaluate', { expression: `(() => { const el = document.getElementById('jogMode'); el.value = 'cart'; el.dispatchEvent(new Event('change')); return el.value; })()`, returnByValue: true });
             await sleep(600);
+        }
+        if (s.vision) {
+            await send('Runtime.evaluate', { expression: `(() => { const b = document.getElementById('btnVisionDetect'); if (b) b.click(); return !!b; })()`, returnByValue: true });
+            await sleep(3000);
         }
         const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
         const data = shot.result && shot.result.data;

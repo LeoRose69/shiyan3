@@ -2,7 +2,7 @@
 
 > 本文件是本项目跨会话的“项目记忆”。后续每次完成重要工作（标定验证、网络打通、EtherCAT 接入、新增接口、修复关键错误等）都要实时更新本文件：改状态、补命令与结果、记录日期，不要只改代码不改文档。
 >
-> 最后更新：2026-12-19
+> 最后更新：2026-12-23
 
 ---
 
@@ -51,7 +51,11 @@
 | `manual/` | 3 个 PDF，未读完（此前环境缺 `pdftoppm/poppler-utils`）：`埃斯顿酷卓机器人初级培训.pdf`、`_埃斯顿酷卓_S系列用户手册CN20250213.pdf`、`媒介法兰使用说明_5_.pdf`。 |
 | `httplib.h` | cpp-httplib 单头文件 HTTP 库（约 954 KB，已下载）。 |
 | `http_test.cpp` | 最小 HTTP 连通性测试程序（不碰机械臂/EtherCAT）。 |
-| `web_control.cpp` | 网页控制后端 v0.2「可动版」：三线程（HTTP / 运动规划 / 实时 1 kHz），EtherCAT 代码已从 `correct_example_of_exp3/main_pick.cpp` 移植植入但**未在真机验证**；演示模式已在 PC 本机验证（接口冒烟 25/25、桌面+手机渲染截图 OK），见第 7 节。 |
+| `web_control.cpp` | 网页控制后端（v0.2「可动版」+ 相机抓取扩展）：三线程（HTTP / 运动规划 / 实时 1 kHz），EtherCAT 代码已从 `correct_example_of_exp3/main_pick.cpp` 移植植入但**未在真机验证**；演示模式已在 PC 本机验证（接口冒烟 33/33、桌面+手机渲染截图 OK），见第 7 节。 |
+| `vision_detect.h` / `vision_detect.cpp` | 末端相机识别独立模块：`-DHAVE_VISION=1` 时走海康 MVS 取图 + OpenCV 识别（圆→矩形→梯形，800×600，单应性换算基坐标 XY），无宏时为演示桩（固定返回圆形与像素偏移），保证无相机也能编译运行。 |
+| `calibrate_vision.py` | 相机标定脚本：由 `pu,pv,x,y` 对应点（≥4 个，实测建议 9 个）拟合归一化单应性，生成 `vision_calib.txt`；已用合成 9 点验证拟合误差 0.000 mm，真实点位待上机采集。 |
+| `vision_calib.example.txt` | `vision_calib.txt` 模板（`valid=0` 占位，**不可用**）；上机标定后生成正式 `vision_calib.txt` 放在运行目录，未标定（valid=0）时真机模式拒绝 XY 对中运动。 |
+| `VISION_DEPLOY.md` | 相机功能部署与上机调试清单：依赖检查、演示/真机编译命令、分阶段上机顺序（仅识别→标定检查→仅对中→小步下探→吸盘抓取→示教放置）、故障排查。 |
 | `web/index.html`、`web/app.js` | 网页前端（系统状态、关节角、末端坐标、回零/目标移动 MoveJ·MoveL、手动 Jog、示教与回放、数字 IO；100 ms 轮询 `/status`；窄屏 ≤520px 适配已截图验证）。 |
 | `部署清单.md` | 网页版部署清单；其中个别步骤（如运行需不需要 `sudo`）已与当前演示模式不完全一致，以本文件第 7、8 节为准。 |
 | `archive/scratch/cmd.txt`、`assets/screenshots/image*.png` | 命令草稿（已归档）、实验要求截图；`requirements_1/2/3.md` 的引用路径已同步改为 `assets/screenshots/`。 |
@@ -201,6 +205,7 @@ PC/工控机浏览器 → HTTP(8080) → C++ 后端（cpp-httplib）
   - `POST /power {on}`、`POST /home {speed}` 回到机械零位（示教器实测 home 点位，本站关节角 `[0,0,90,0,-90,0]`，MoveJ；注意不是六关节全 0 的蜡烛位）、`POST /movej {joints[6], speed}`、`POST /movel {x,y,z(米)[,yaw,pitch,roll(弧度，兼容旧 rx/ry/rz)],speed}`（姿态顺序 [yaw(Z),pitch(Y),roll(X)] 与运动库 `tr_2_rpy` 一致；安全检查沿用老师四项思路，但单步超速改为时间拉伸：峰值 >0.05°/ms 按比例插入中间点拉伸、>0.40°/ms 才判逆解跳变拒绝）、`POST /jog {joint, delta, speed}` 单关节步进、`POST /candle {speed}` 回蜡烛位（六关节全 0，MoveJ）、`POST /cartjog {axis, delta, speed}` 笛卡尔步进（基坐标系单轴小步：X/Y/Z 平移 mm、Yaw/Pitch/Roll 旋转 °，服务端限幅平移 ≤100mm / 旋转 ≤30°，走 MoveL 全部安全检查）、`POST /stop`；示教回放点间不回零、直接依次到点，回放速度上限 30 且 MoveJ 峰值拉伸 ≤0.05°/ms、未到达上一点（偏差 ≥2° 等 3 秒）即停并报错；实时节拍落后只对齐跳过不追赶（防突发吃轨迹点猛冲），轨迹完成判定用 `waitQueueDone` 先等计数>0 再等排空（防旧计数 0 误判完成导致下段起点快照错误）；
   - 示教：`GET /teach`、`POST /teach/record|delete|clear|play`，点位存运行目录 `teach_points.txt`，重启不丢；
   - IO：`POST /io {byte}` 或 `{action}`（install_tool/unload_tool/suction_on/suction_off/clear），脉冲自动 1 秒清零；
+  - 相机抓取（2026-12-23 写入，演示已验证、**真机未验证**）：`POST /vision/detect {shape}` 仅识别、`POST /vision/center {shape, speed}` 识别并 XY 对中、`POST /vision/pick {shape, speed, descend_mm, place_index}` 对中→下探→吸盘吸合（MSC `0x04` 保持、等 3 秒）→抬升→（`place_index≥0` 时）去示教放置点→下探→释放（`0x08` 脉冲）→抬升；`shape` 取 `any/circle/rect/trapezoid`，速度上限 30；全部在运动规划线程串行执行。`/status` 新增 `vision_ready`、`vision_calibrated`、`vision_ok`、`vision_shape`、`vision_pu/pv`、`vision_dx/dy`、`vision_radius`、`vision_text`；未标定（`valid=0`）时真机模式拒绝一切对中/抓取运动。前端新增「末端相机与吸盘抓取」卡（形状/速度/下探深度/放置点选择 + 仅识别、对中、抓取并放置三按钮）。
   - EtherCAT 代码已从 `correct_example_of_exp3/main_pick.cpp` 移植（PDO 映射、DC、`cyclic_task`、上电状态机 0x0080→0x0006→0x0007→0x000F、MSC SDO 周期刷新），`set_param` 同步新臂零点/方向/DH；
   - 静态文件：挂载 `./web/`，`GET /` 跳转 `/index.html`（运行目录必须是项目根目录）；跨域头（`set_post_routing_handler`）。
 - 前端 `web/index.html` + `web/app.js`：紫色渐变布局；系统状态（伺服/运动中 LED、上/下电按钮，界面保留下电二次确认）、六关节角表、末端位姿（XYZ + 偏航/俯仰/横滚角显示；MoveL 姿态角输入三个框，三个都填才生效）；每 100 ms 轮询 `/status`；后端地址用 `window.location` 自动识别（本机/IP 访问都可）。工控机本机浏览器已能打开（演示模式数据全 0 属正常）。
@@ -219,7 +224,7 @@ PC/工控机浏览器 → HTTP(8080) → C++ 后端（cpp-httplib）
 2. **新臂零点验证归零**：手臂在示教器确认的蜡烛位时看 `/status` 六值是否 <0.1°（第 4.3 节待办，与第 1 项同一次上机完成）。
 3. 运动功能调试通过后，再接 IO 真机验证（位映射见第 5 节）。
 4. PC 跨网段访问工控机 8080 仍待定（第 8 节）；本机访问不阻塞开发。
-5. 相机功能：以后有需要再做，当前不急。
+5. **末端相机识别与吸盘抓取（已接入第一版，真机未验证）**：已按“独立模块 + 条件编译 + 规划线程串行执行”落地：`vision_detect.h/.cpp`（`HAVE_VISION=1` 走海康 MVS + OpenCV：800×600、圆→矩形→梯形优先级、单应性换像素→基坐标 XY；无宏为演示桩）、`web_control.cpp` 三个 `/vision/*` 接口（仅识别 / XY 对中 / 吸盘抓取并放置，放置点复用示教点）、`calibrate_vision.py` 标定拟合、`VISION_DEPLOY.md` 上机清单。第一版**只开放吸盘、不开放夹爪自动抓取**（夹爪字节语义须先实测）。2026-12-23 PC 演示验证：识别/对中/抓放动画链路跑通（圆形 `(430,318)`、相对 XY `(+3.4,-5.7)mm`、放回示教起始位、松开后 `msc_out=0`）、冒烟回归 33/33、标定脚本合成 9 点拟合误差 0.000mm、桌面+手机两轮截图干净。**上机仍待做**：确认相机型号与 MVS/OpenCV 依赖 → `-DHAVE_VISION=1` 编译 → 固定拍照位采集对应点生成 `vision_calib.txt`（复测误差 ≤2~3mm）→ 仅识别 → 仅对中 → 小步下探（先 5mm）→ 吸盘抓取 → 示教放置点。旧 `final_good_zhb` 的单应性、拍照 TCP、下探量、分拣关节位禁止照搬。
 6. `/power` 解析仍用字符串搜索 `"on":true`（前端 `JSON.stringify` 输出可匹配）；后续可换正式 JSON 解析。
 
 ---
@@ -253,11 +258,23 @@ g++ -std=c++11 -O2 -pthread -I. main_new.cpp general_6s_new.cpp axis.cpp roscomm
 # 实验三正确版：在 correct_example_of_exp3/ 目录内用该目录本地库编译
 # （main_io=基础任务，main_pick=扩展任务），具体命令见该目录 编译指令.txt
 
-# 网页后端 v0.2（真机模式需 sudo；EtherCAT 初始化失败自动回退演示并打印原因）
-g++ -std=c++11 -O2 -pthread -I. web_control.cpp general_6s_new.cpp axis.cpp roscomm.cpp \
+# 网页后端（真机模式需 sudo；EtherCAT 初始化失败自动回退演示并打印原因；
+# 从本次起需带上 vision_detect.cpp，无相机依赖时自动走演示桩）
+g++ -std=c++11 -O2 -pthread -I. web_control.cpp vision_detect.cpp general_6s_new.cpp axis.cpp roscomm.cpp \
     -o web_robot.out -lrt /usr/lib/x86_64-linux-gnu/libethercat.so.1
-sudo ./web_robot.out          # 真机；加 --demo 强制演示模式，本机调试用
+sudo ./web_robot.out          # 真机；加 --demo 强制演示模式，本机调试用；启动自动读运行目录 vision_calib.txt
 curl http://localhost:8080/status
+
+# 相机真机版（需先确认 /opt/MVS 与 opencv4 齐全，详见 VISION_DEPLOY.md 第 2、3 节）
+g++ -std=c++11 -O2 -pthread -DHAVE_VISION=1 -I. -I/opt/MVS/include web_control.cpp vision_detect.cpp \
+    general_6s_new.cpp axis.cpp roscomm.cpp -o web_robot.out \
+    -lrt /usr/lib/x86_64-linux-gnu/libethercat.so.1 \
+    -L/opt/MVS/lib/64 -Wl,-rpath,/opt/MVS/lib/64 -lMvCameraControl \
+    $(pkg-config --cflags --libs opencv4)
+
+# 相机标定（在固定拍照位采集 ≥6 个 pu,pv,x,y 对应点后；x/y 单位米）
+python3 calibrate_vision.py points.csv --capture-x <拍照位X> --capture-y <拍照位Y> --capture-z <拍照位Z>
+# 生成 vision_calib.txt 放运行目录并重启后端，网页应显示“标定已启用”
 
 # 最小 HTTP 测试（无需 sudo）
 g++ -std=c++11 -O2 -pthread -I. http_test.cpp -o http_test.out
@@ -297,4 +314,6 @@ sudo ethercat master
 - 2026-12-22：机械零位由示教器实测确定为关节角 `[0,0,90,0,-90,0]`（用户确认关节5为 -90°），`web_control.cpp` 的 `/home` 目标由六关节全 0 改为该值；FK 对照验证姿态与示教器读数（a=-180°、b=0°、c=-90°）完全一致，法兰坐标差约 55mm（模型不含工具法兰偏移）。演示冒烟 25/25 与 MoveL 位置/姿态测试复跑通过。**真机回零动作仍未验证。**
 - 2026-12-22（续）：新增「回到蜡烛位」按钮/接口 `POST /candle`（与机械零位并存）；Jog 增加笛卡尔步进模式（`POST /cartjog`，X/Y/Z/Yaw/Pitch/Roll 单轴小步、MoveL 检查、服务端限幅）。示教回放真机反馈异常（到第一个点后高速冲回零位再去第二点）已定位根因并修复：回放循环本身不回零，根因是轨迹完成判定竞态（`waitIdle` 在轨迹入队后读到旧计数 0 误判完成，下一段用途中位置规划）加实时循环绝对时间追赶突发（落后后一帧吃掉几十个轨迹点）；修复：`waitQueueDone`、节拍落后只对齐不追赶、回放连续性保护（未到位即停）、回放限速（≤30 且 MoveJ 峰值 ≤0.05°/ms 拉伸）、MoveJ 通用峰值限速 0.15°/ms 并输出轨迹日志。PC 演示验证：多点回放按序到位不回零（T1 8.3s/T2 11.7s/T3 16.0s）、冒烟 33/33、MoveL/姿态/拉伸专项通过、桌面+手机两轮截图复验干净（第 11 轮）。**真机回放与笛卡尔步进仍未验证，上机先小步确认。**
 - 2026-12-22（续2）：真机反馈两故障已修复：①笛卡尔步进切换无效、蜡烛位按钮无反应——根因为浏览器混跑旧版缓存 `app.js`（新页面 + 旧脚本时初始化在缺失元素处中断，后续绑定全失效；用户截图证实下拉已选笛卡尔但速度标签/面板未变）。修复：前端绑定改安全助手（元素缺失只警告跳过、生成区空元素保护、轮询渲染空元素跳过）、`app.js?v=3` 版本号、服务端全部响应加 `Cache-Control: no-store` 禁缓存头。②MoveJ 插补偶发空轨迹——`move_joint_interp` 内部重试收敛失败直接返回空，`executeMoveJ` 改为降速重试最多 3 次再拒绝。PC 演示验证：蜡烛位专项（速度 30、从机械零位出发及任意位姿）两项 OK；浏览器交互实测（CDP 真实点击）笛卡尔切换/切回/蜡烛位按钮三断言全过；冒烟 33/33；桌面+手机两轮截图复验（第 13 轮干净，期间删除一版损坏的页面禁缓存 第三方——标签名损坏会以可见文本显示，服务端响应头已足够）。**真机蜡烛位与笛卡尔步进仍待上机验证；更新工控机时务必整文件覆盖 `web/index.html`、`web/app.js`、`web_control.cpp` 并重新编译，浏览器首次打开请 Ctrl+F5 强刷。**
-- 待记：新臂蜡烛位 `current_pos` 验证结果；PC↔工控机网络最终方案；真机验证 `web_robot.out` 的日期与结果（含回到机械零位的实际落点、MoveL 拉伸在真机上的实际速度）；每次新增后端接口同步记入第 7 节。
+- 2026-12-23：静态核查 `demo_presented_by_teacher/final_good_zhb/` 末端相机抓取候选代码（未上机运行、未接入 `web_control.cpp`）。确认其技术栈为海康 MVS + OpenCV，图像统一缩放 800×600，识别顺序为圆形（Hough）→ 矩形 → 梯形，像素中心经单应性矩阵换算为物料世界 XY 与相对位移；`main.cpp` 中 `CIRCLE/SQUARE/LADDER` 序列只完成 XY 对中、Z 下探/抬升和按形状的硬编码关节位搬运，**未包含吸盘吸合/释放或夹爪闭合动作**。旧单应性、固定拍照 TCP `(-0.0375,-0.4555,0.3094)`、下探量和分拣关节位均与旧机标定绑定，禁止直接照搬。后续按第 7.4 节第 5 项分阶段接入：先独立验证相机取图与识别，再在本机固定拍照姿态重标定像素→基坐标映射和工具中心偏移，只开放 XY 对中，合格后再接吸盘抓取与放置。
+- 2026-12-23（续）：末端相机识别与吸盘抓取第一版接入完成（代码已写，演示已验证，**真机未验证**）。新增独立模块 `vision_detect.h/.cpp`（`-DHAVE_VISION=1` 走海康 MVS + OpenCV 识别圆/矩形/梯形并经单应性换算基坐标 XY；无宏编译为演示桩，与机器人其他功能解耦）、`web_control.cpp` 三个接口（`/vision/detect` 仅识别、`/vision/center` XY 对中、`/vision/pick` 对中→下探→吸盘吸合等待 3 秒→抬升→可选示教放置点→下探释放→抬升，均在运动规划线程串行执行、速度上限 30、复用 MoveJ/MoveL 安全检查；`vision_calib.txt` 未标定/无效时真机拒绝运动）、前端「末端相机与吸盘抓取」卡、`calibrate_vision.py` 标定拟合脚本、`vision_calib.example.txt` 模板与 `VISION_DEPLOY.md` 上机清单。第一版只开放吸盘、**不开放夹爪自动抓取**。PC 演示验证：视觉专项链路跑通（识别 CIRCLE、像素 `(430,318)`、相对 XY `(+3.4,-5.7)mm`，对中位移 `(+3.5,-5.8)mm`，抓放回到示教起始关节位且 `msc_out=0` 无报错）、全量冒烟回归 33/33、标定脚本合成 9 点拟合平均/最大误差 0.000mm、桌面 1400px + 手机 400px 两轮截图复验干净（顺带修复一处陈旧上电请求在显式下电后“复活”演示电源的竞态并清掉显式下电时未消费的上电请求）。**Linux 真机编译（`HAVE_VISION=1`）、相机枚举/取图/识别阈值、本机单应性标定、吸盘真空与下探深度、放置落点均待上机**；拷贝到工控机时 `web_control.cpp`、`vision_detect.*`、`web/index.html`、`web/app.js`、`calibrate_vision.py`、`vision_calib.example.txt`、`VISION_DEPLOY.md` 须整套覆盖，旧 `final_good_zhb/build/run_robot` 禁止直接运行。
+- 待记：新臂蜡烛位 `current_pos` 验证结果；PC↔工控机网络最终方案；真机验证 `web_robot.out` 的日期与结果（含回到机械零位的实际落点、MoveL 拉伸在真机上的实际速度）；相机真机验证结果（MVS 枚举、识别稳定性、标定复测误差 mm、吸盘抓取成功率）；每次新增后端接口同步记入第 7 节。

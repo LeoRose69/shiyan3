@@ -1,0 +1,22 @@
+[
+{
+  "directory": "/home/seuauto/桌面/final_good/build",
+  "command": "/usr/bin/g++  -I/home/seuauto/桌面/final_good -I/opt/MVS/include -isystem /usr/include/opencv4 -g -std=gnu++11 -o CMakeFiles/run_robot.dir/main.cpp.o -c /home/seuauto/桌面/final_good/main.cpp",
+  "file": "/home/seuauto/桌面/final_good/main.cpp"
+},
+{
+  "directory": "/home/seuauto/桌面/final_good/build",
+  "command": "/usr/bin/g++  -I/home/seuauto/桌面/final_good -I/opt/MVS/include -isystem /usr/include/opencv4 -g -std=gnu++11 -o CMakeFiles/run_robot.dir/src/axis.cpp.o -c /home/seuauto/桌面/final_good/src/axis.cpp",
+  "file": "/home/seuauto/桌面/final_good/src/axis.cpp"
+},
+{
+  "directory": "/home/seuauto/桌面/final_good/build",
+  "command": "/usr/bin/g++  -I/home/seuauto/桌面/final_good -I/opt/MVS/include -isystem /usr/include/opencv4 -g -std=gnu++11 -o CMakeFiles/run_robot.dir/src/roscomm.cpp.o -c /home/seuauto/桌面/final_good/src/roscomm.cpp",
+  "file": "/home/seuauto/桌面/final_good/src/roscomm.cpp"
+},
+{
+  "directory": "/home/seuauto/桌面/final_good/build",
+  "command": "/usr/bin/g++  -I/home/seuauto/桌面/final_good -I/opt/MVS/include -isystem /usr/include/opencv4 -g -std=gnu++11 -o CMakeFiles/run_robot.dir/src/general_6s.cpp.o -c /home/seuauto/桌面/final_good/src/general_6s.cpp",
+  "file": "/home/seuauto/桌面/final_good/src/general_6s.cpp"
+}
+]

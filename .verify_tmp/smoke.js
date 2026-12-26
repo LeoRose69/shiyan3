@@ -129,6 +129,7 @@ const approx = (a, b, tol) => Math.abs(a - b) <= tol;
     check('IO 清零 msc_out=0', s.msc_out === 0);
     s = await post('/io', { action: 'install_tool' });
     check('POST /io 脉冲', s.ok === true, JSON.stringify(s));
+    s = await waitFor('pulse on', x => x.msc_out === 1, 8000);
     s = await waitFor('pulse done', x => x.msc_out === 0, 8000);
     check('脉冲 1 秒后自动清零', s.msc_out === 0);
 

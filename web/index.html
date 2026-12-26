@@ -496,6 +496,35 @@
             <div class="hint">流程: 手动 Jog/移动到目标位置 → 记录为示教点 → 重复记录多个点 → 点回放, 机器人依次执行 (点间不回零位)。回放已限速 (上限 30), 且机器人没到达上一点时会停下并报错。点会保存到工控机的 teach_points.txt, 重启不丢。</div>
         </div>
 
+        <!-- 末端相机与吸盘抓取 -->
+        <div class="card">
+            <h2>末端相机与吸盘抓取</h2>
+            <div class="hint" id="visionText">尚未识别。先把机器人移到固定拍照位，再点“仅识别”确认画面和形状。</div>
+            <div class="form-grid">
+                <div class="field">
+                    <label>识别形状</label>
+                    <select id="visionShape">
+                        <option value="any" selected>自动（圆→矩形→梯形）</option>
+                        <option value="circle">仅圆形</option>
+                        <option value="rect">仅矩形</option>
+                        <option value="trapezoid">仅梯形</option>
+                    </select>
+                </div>
+                <div class="field"><label>速度（上限30）</label><input type="number" id="visionSpeed" value="30" step="5" min="1" max="30"></div>
+                <div class="field"><label>下探深度 (mm)</label><input type="number" id="visionDescend" value="65" step="1" min="1" max="150"></div>
+                <div class="field">
+                    <label>放置点</label>
+                    <select id="visionPlaceSelect"><option value="-1">只拾取，不放置</option></select>
+                </div>
+            </div>
+            <div class="btn-group">
+                <button class="btn-move btn-small" id="btnVisionDetect">◎ 仅识别</button>
+                <button class="btn-move btn-small" id="btnVisionCenter">◎ 识别并XY对中</button>
+                <button class="btn-stop btn-small" id="btnVisionPick">吸盘抓取并放置</button>
+            </div>
+            <div class="hint">安全顺序：先固定拍照位并确认标定状态，再仅识别，然后XY对中，最后才下探。下探深度从当前悬停位向下走，请先按物料和吸盘长度改好；放置点应记录在放置面悬停高度的示教点，未标定或目标不可达时会自动停下并报错。</div>
+        </div>
+
         <!-- IO 卡片 -->
         <div class="card">
             <h2>数字 IO (MSC 输出)</h2>
@@ -511,6 +540,6 @@
     </div>
 
     <!-- 引入逻辑脚本 -->
-    <script src="app.js?v=3"></script>
+    <script src="app.js?v=4"></script>
 </body>
 </html>

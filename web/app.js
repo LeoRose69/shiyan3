@@ -28,6 +28,7 @@ window.addEventListener('DOMContentLoaded', () => {
     for (let i = 0; i < 6; i++) elements.joints[i] = $('joint' + i);
     elements.toolX = $('toolX'); elements.toolY = $('toolY'); elements.toolZ = $('toolZ');
     elements.toolYaw = $('toolYaw'); elements.toolPitch = $('toolPitch'); elements.toolRoll = $('toolRoll');
+    elements.visionText = $('visionText');
 
     // 生成 MoveJ 的 6 个关节输入框 (容器不存在=旧页面缓存混用时跳过, 不能连环报错中断后面的绑定)
     const ji = $('jointsInputs');
@@ -100,6 +101,9 @@ window.addEventListener('DOMContentLoaded', () => {
     on('btnTeachPlay', 'click', onTeachPlay);
     on('btnTeachClear', 'click', onTeachClear);
     on('teachList', 'click', onTeachListClick);
+    on('btnVisionDetect', 'click', onVisionDetect);
+    on('btnVisionCenter', 'click', onVisionCenter);
+    on('btnVisionPick', 'click', onVisionPick);
 
     onMoveModeChange();
     onJogModeChange();
@@ -181,6 +185,12 @@ function updateUI(data) {
     if (rpy[0] !== undefined && elements.toolYaw) elements.toolYaw.textContent = (Number(rpy[0]) * rad2deg).toFixed(1);
     if (rpy[1] !== undefined && elements.toolPitch) elements.toolPitch.textContent = (Number(rpy[1]) * rad2deg).toFixed(1);
     if (rpy[2] !== undefined && elements.toolRoll) elements.toolRoll.textContent = (Number(rpy[2]) * rad2deg).toFixed(1);
+    if (elements.visionText) {
+        if (data.vision_text) elements.visionText.textContent = data.vision_text;
+        else if (!data.vision_ready) elements.visionText.textContent = '相机未就绪。演示模式会自动使用假检测；真机请检查 MVS/OpenCV 编译与相机连接。';
+        else if (!data.vision_calibrated) elements.visionText.textContent = '相机已就绪但未标定：只能识别像素，不能自动对中。';
+        else elements.visionText.textContent = '相机已就绪，尚未识别。先把机器人移到固定拍照位，再点“仅识别”。';
+    }
 
     elements.currentCmd.textContent = data.current_cmd ? ('当前命令: ' + data.current_cmd) : '';
     elements.lastError.textContent = data.last_error ? ('⚠ ' + data.last_error) : '';
@@ -333,6 +343,18 @@ async function refreshTeachList() {
             ol.appendChild(li);
         });
         if (pts.length === 0) ol.innerHTML = '<li>还没有示教点: 先把机器人移到目标位置, 点上方记录按钮</li>';
+        const placeSel = document.getElementById('visionPlaceSelect');
+        if (placeSel) {
+            const prev = placeSel.value;
+            placeSel.innerHTML = '<option value="-1">只拾取，不放置</option>';
+            pts.forEach((p, idx) => {
+                const opt = document.createElement('option');
+                opt.value = String(idx);
+                opt.textContent = `${idx + 1}. ${p.name}`;
+                placeSel.appendChild(opt);
+            });
+            placeSel.value = Array.prototype.some.call(placeSel.options, o => o.value === prev) ? prev : '-1';
+        }
     } catch (e) {
         console.error('获取示教列表失败:', e);
     }
@@ -365,6 +387,38 @@ async function onTeachPlay() {
 async function onTeachClear() {
     if (!confirm('确定清空全部示教点吗?')) return;
     if (await safePost('/teach/clear', {}, '已清空')) refreshTeachList();
+}
+
+// ==================== 末端相机 ====================
+function visionBody(includePlace) {
+    const body = {
+        shape: document.getElementById('visionShape') ? document.getElementById('visionShape').value : 'any',
+        speed: numVal('visionSpeed', 30)
+    };
+    if (includePlace) {
+        body.descend_mm = numVal('visionDescend', 65);
+        const sel = document.getElementById('visionPlaceSelect');
+        body.place_index = sel ? (Number(sel.value) || 0) : -1;
+        if (sel && sel.value === '-1') body.place_index = -1;
+    }
+    return body;
+}
+
+async function onVisionDetect() {
+    await safePost('/vision/detect', visionBody(false), '相机识别命令已下发，结果看相机状态');
+}
+
+async function onVisionCenter() {
+    if (!confirm('按识别结果自动XY对中（不下探）? 请确认机器人已在固定拍照位且周围无障碍。')) return;
+    await safePost('/vision/center', visionBody(false), '视觉对中命令已下发');
+}
+
+async function onVisionPick() {
+    const sel = document.getElementById('visionPlaceSelect');
+    const placeText = sel && sel.value !== '-1' ? sel.options[sel.selectedIndex].textContent : '只拾取，不放置';
+    const descend = numVal('visionDescend', 65);
+    if (!confirm(`执行吸盘抓取? 下探 ${descend}mm，放置点: ${placeText}。请确认物料位置和吸盘高度，急停在手边。`)) return;
+    await safePost('/vision/pick', visionBody(true), '视觉抓取命令已下发');
 }
 
 // ==================== IO ====================

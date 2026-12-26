@@ -2,8 +2,9 @@
  * 机器人网页控制后端 (v0.2: 可动版)
  * ---------------------------------------------------------------------------
  * 编译 (工控机 Linux):
- *   g++ -std=c++11 -O2 -pthread -I. web_control.cpp general_6s_new.cpp axis.cpp roscomm.cpp \
+ *   g++ -std=c++11 -O2 -pthread -I. web_control.cpp vision_detect.cpp general_6s_new.cpp axis.cpp roscomm.cpp \
  *       -o web_robot.out -lrt /usr/lib/x86_64-linux-gnu/libethercat.so.1
+ *   // 真机相机版额外加 -DHAVE_VISION=1，并链接 MVS/OpenCV（详见 VISION_DEPLOY.md）
  *
  * 运行:
  *   sudo ./web_robot.out           // 真机模式: 连控制柜 EtherCAT (需要 root 实时权限)
@@ -43,6 +44,7 @@
 
 #include "httplib.h"      // 单头文件 HTTP 库 (yhirose/cpp-httplib), 放在本目录
 #include "general_6s.h"   // 运动学/插补库
+#include "vision_detect.h" // 末端相机识别（无相机编译时为演示桩）
 #include "axis.h"
 #include <ecrt.h>         // IgH EtherCAT Master 头文件
 
@@ -62,6 +64,15 @@ atomic<bool> g_cancel_seq(false);   // 示教回放取消标志 (/stop 置位)
 atomic<int>  g_msc_out(0);          // MSC 数字输出字节 (实时线程每周期写入 PDO)
 atomic<int>  g_gripper_out(0);      // 夹爪数字输出字节
 atomic<int>  g_teach_count(0);      // 示教点数量 (供状态发布, 避免多把锁嵌套)
+atomic<bool> g_vision_ready(false);
+atomic<bool> g_vision_calibrated(false);
+atomic<bool> g_vision_ok(false);
+atomic<int>  g_vision_shape(0);
+atomic<double> g_vision_pu(0.0);
+atomic<double> g_vision_pv(0.0);
+atomic<double> g_vision_dx(0.0);
+atomic<double> g_vision_dy(0.0);
+atomic<double> g_vision_radius(0.0);
 
 // 规划队列: 规划线程算出轨迹后先放这里 (带锁), 实时线程再搬进运动库队列。
 // 为什么多这一层? 运动库队列是 std::deque, 规划线程一边 push_back、实时线程一边 pop_front
@@ -106,6 +117,16 @@ struct RobotStatus {
     bool   busy;                    // 规划线程忙
     int    msc_out;                 // 当前 MSC 输出字节
     int    teach_count;             // 示教点数
+    bool   vision_ready;
+    bool   vision_calibrated;
+    bool   vision_ok;
+    int    vision_shape;
+    double vision_pu;
+    double vision_pv;
+    double vision_dx;
+    double vision_dy;
+    double vision_radius;
+    string vision_text;
     string current_cmd;             // 当前正在执行的命令描述
     string last_error;              // 最近一次错误/拒绝原因 (给网页看)
 } g_robot_status;                   // 机械臂的当前状态。快照，服务于HTTP线程
@@ -119,6 +140,10 @@ void setCurrentCmd(const string& msg) {
     lock_guard<mutex> lock(g_status_mutex);
     g_robot_status.current_cmd = msg;
     if (!msg.empty()) cout << "[运动] " << msg << endl;
+}
+void setVisionText(const string& msg) {
+    lock_guard<mutex> lock(g_status_mutex);
+    g_robot_status.vision_text = msg;
 }
 
 // 把运动库当前关节角 + 正运动学结果发布到共享状态 (实时线程调用)
@@ -143,6 +168,16 @@ void publishStatus(bool moving) {
     g_robot_status.busy = g_motion_busy.load();
     g_robot_status.msc_out = g_msc_out.load();
     g_robot_status.teach_count = g_teach_count.load();
+    g_robot_status.vision_ready = g_vision_ready.load();
+    g_robot_status.vision_calibrated = g_vision_calibrated.load();
+    g_robot_status.vision_ok = g_vision_ok.load();
+    g_robot_status.vision_shape = g_vision_shape.load();
+    g_robot_status.vision_pu = g_vision_pu.load();
+    g_robot_status.vision_pv = g_vision_pv.load();
+    g_robot_status.vision_dx = g_vision_dx.load();
+    g_robot_status.vision_dy = g_vision_dy.load();
+    g_robot_status.vision_radius = g_vision_radius.load();
+    // vision_text 只由规划线程在识别完成后更新, 实时发布不覆盖它
 }
 
 // 规划线程读取当前关节快照 (用共享状态, 不直接碰实时线程的数据)
@@ -396,6 +431,7 @@ static void check_slave_config_states(int i) {
 // 伺服上电状态机 (每 100ms 在实时线程里推进一步, 比老师版 2s 一步更快但顺序相同)。
 // 顺序: 0x0080(复位故障) -> 0x0006(伺服准备) -> 0x0007+目标位置=当前编码器(防跳动) -> 0x000F(使能运行)
 static void power_state_machine(const signed int actualInc[6]) {
+    if (PowerStatus.load() && NeedPowerOn.load()) NeedPowerOn.store(false);  // 已上电时的重复上电请求直接清掉, 防下电后复活
     if (!PowerStatus.load() && NeedPowerOn.load()) {
         if (flag2 == 0) {
             bool all = true;
@@ -434,6 +470,7 @@ static void power_state_machine(const signed int actualInc[6]) {
         for (int i = 0; i < 6; i++) EC_WRITE_U16(domain1_pd + offset.ctrl_word[i], 0x0000);
         PowerStatus.store(false);
         NeedPowerOff.store(false);
+        NeedPowerOn.store(false);  // 显式下电取消尚未消费的上电请求, 防下电后被旧请求复活
         flag2 = 0;
         flag_io = 0;
         cout << "[EtherCAT] 伺服下电完成" << endl;
@@ -485,13 +522,16 @@ void cyclic_task() {
 
         // ---------- 演示模式: 不碰 EtherCAT, 用运动队列做动画 ----------
         if (g_demo_mode.load()) {
-            if (NeedPowerOn.load() && !PowerStatus.load()) {
-                PowerStatus.store(true);
+            if (NeedPowerOn.load()) {
                 NeedPowerOn.store(false);
-                flag_io = 1;
-                cout << "[演示] 模拟上电完成" << endl;
+                if (!PowerStatus.load()) {
+                    PowerStatus.store(true);
+                    flag_io = 1;
+                    cout << "[演示] 模拟上电完成" << endl;
+                }
             }
             if (NeedPowerOff.load() && PowerStatus.load()) {
+                NeedPowerOn.store(false);  // 显式下电取消尚未消费的上电请求, 防下电后被旧请求复活
                 deque<double> empty;
                 g_general_6s->set_angle_deque(empty);
                 { lock_guard<mutex> lk(g_pending_mutex); g_pending_traj.clear(); }
@@ -746,7 +786,7 @@ void loadTeachPoints() {
 }
 
 // ==================== 运动规划线程 (唯一算轨迹+下发的地方) ====================
-enum MotionType { MT_HOME, MT_CANDLE, MT_MOVEJ, MT_MOVEL, CMD_JOG, CMD_CARTJOG, MT_PLAY, MT_STOP, MT_IO_PULSE };
+enum MotionType { MT_HOME, MT_CANDLE, MT_MOVEJ, MT_MOVEL, CMD_JOG, CMD_CARTJOG, MT_VISION_DETECT, MT_VISION_CENTER, MT_VISION_PICK, MT_PLAY, MT_STOP, MT_IO_PULSE };
 struct MotionCmd {
     MotionType type;
     double v[6];        // movej: 目标关节角(度) / movel: x y z yaw pitch roll(米,弧度,顺序与运动库一致) / jog: v[0]=delta
@@ -754,7 +794,11 @@ struct MotionCmd {
     int    joint;       // jog 用: 关节号 1~6
     bool   has_rpy;     // movel 用: 是否给了目标姿态 (没给=保持当前姿态不变)
     int    io_byte;     // io pulse 用
-    MotionCmd() : type(MT_STOP), speed(30), joint(0), has_rpy(false), io_byte(0) {
+    int    vision_shape; // 相机识别: VISION_SHAPE_ANY/CIRCLE/RECT/TRAPEZOID
+    int    place_index;  // 视觉抓放放置点下标, -1=只抓起不放置
+    double descend_m;    // 视觉抓取/放置下探深度 (米)
+    MotionCmd() : type(MT_STOP), speed(30), joint(0), has_rpy(false), io_byte(0),
+                  vision_shape(VISION_SHAPE_ANY), place_index(-1), descend_m(0.065) {
         for (int i = 0; i < 6; i++) v[i] = 0;
     }
 };
@@ -977,6 +1021,197 @@ static bool executeMoveL(const double targetPose[6], bool has_rpy, double maxVel
     return true;
 }
 
+// ==================== 末端相机识别与吸盘抓放 ====================
+// 识别只在规划线程执行：HTTP 线程只下发命令，避免相机取图阻塞页面统计，也不绕过现有轨迹安全检查。
+static void publishVisionResult(const VisionResult& r, double rel_dx, double rel_dy) {
+    g_vision_ready.store(visionDetector().ready());
+    g_vision_calibrated.store(visionDetector().calibrated());
+    g_vision_ok.store(r.ok);
+    g_vision_shape.store(r.shape);
+    g_vision_pu.store(r.pu);
+    g_vision_pv.store(r.pv);
+    g_vision_dx.store(rel_dx);
+    g_vision_dy.store(rel_dy);
+    g_vision_radius.store(r.radius);
+    char text[512];
+    if (r.ok && visionDetector().calibrated()) {
+        snprintf(text, sizeof(text), "识别成功: %s, 中心像素 (%.0f, %.0f), 目标TCP (%.3f, %.3f)m, 相对当前XY (%+.1f, %+.1f)mm",
+                 VisionDetector::shapeName(r.shape), r.pu, r.pv, r.target_x, r.target_y, rel_dx * 1000.0, rel_dy * 1000.0);
+    } else if (r.ok) {
+        snprintf(text, sizeof(text), "识别成功: %s, 中心像素 (%.0f, %.0f); 未标定，只能显示像素，不能自动对中",
+                 VisionDetector::shapeName(r.shape), r.pu, r.pv);
+    } else {
+        snprintf(text, sizeof(text), "识别失败: %s", r.error.c_str());
+    }
+    setVisionText(text);
+}
+
+static bool runVisionDetect(int desired_shape, VisionResult& out, const char* label) {
+    setCurrentCmd(label);
+    bool ready = visionDetector().init();
+    g_vision_ready.store(ready);
+    g_vision_calibrated.store(visionDetector().calibrated());
+    if (!ready) {
+        out = VisionResult();
+        out.error = visionDetector().lastError();
+        if (out.error.empty()) out.error = "相机未就绪";
+        publishVisionResult(out, 0.0, 0.0);
+        setLastError(string(label) + "失败: " + out.error);
+        setCurrentCmd("");
+        return false;
+    }
+    bool ok = visionDetector().detect(desired_shape, out);
+    double rel_dx = 0.0, rel_dy = 0.0;
+    if (ok && visionDetector().calibrated() && std::isfinite(out.target_x) && std::isfinite(out.target_y)) {
+        double q[6], xyz[3], rpy[3];
+        getSnapshotJoints(q);
+        if (calcToolPose(q, xyz, rpy)) {
+            if (g_demo_mode.load()) {
+                // 演示假检测没有真实标定平面：把像素偏差直接当作当前TCP附近的小XY偏移，
+                // 这样任意非奇异起点都能真实走通“识别→对中→抓放”链路；真实模式不走此分支。
+                rel_dx = (out.pv - 300.0) * 0.00019;
+                rel_dy = -(out.pu - 400.0) * 0.00019;
+                out.target_x = xyz[0] + rel_dx;
+                out.target_y = xyz[1] + rel_dy;
+            } else {
+                rel_dx = out.target_x - xyz[0];
+                rel_dy = out.target_y - xyz[1];
+            }
+            out.dx = rel_dx;
+            out.dy = rel_dy;
+        }
+    }
+    publishVisionResult(out, rel_dx, rel_dy);
+    if (!ok) {
+        setLastError(string(label) + "失败: " + out.error);
+        setCurrentCmd("");
+        return false;
+    }
+    cout << "[相机] " << VisionDetector::shapeName(out.shape)
+         << " pu=" << out.pu << " pv=" << out.pv
+         << " target=(" << out.target_x << "," << out.target_y << ")"
+         << " rel_mm=(" << rel_dx * 1000.0 << "," << rel_dy * 1000.0 << ")" << endl;
+    return true;
+}
+
+static bool movePoseDelta(double dx, double dy, double dz, double speed, const std::string& label) {
+    double q[6], xyz[3], rpy[3];
+    getSnapshotJoints(q);
+    if (!calcToolPose(q, xyz, rpy)) {
+        setLastError(label + "正运动学失败");
+        return false;
+    }
+    double pose[6] = {xyz[0] + dx, xyz[1] + dy, xyz[2] + dz, rpy[0], rpy[1], rpy[2]};
+    return executeMoveL(pose, true, speed, label);
+}
+
+static bool sleepCancellableMs(int total_ms) {
+    for (int waited = 0; waited < total_ms; waited += 100) {
+        if (g_cancel_seq.load()) return false;
+        usleep(100000);
+    }
+    return !g_cancel_seq.load();
+}
+
+static bool executeVisionCenter(int desired_shape, double speed, const char* label) {
+    if (!ensurePowered()) return false;
+    VisionResult det;
+    if (!runVisionDetect(desired_shape, det, label)) return false;
+    if (!visionDetector().calibrated() || !std::isfinite(det.target_x) || !std::isfinite(det.target_y)) {
+        setLastError("视觉对中被拒绝: 尚未完成单应性标定（vision_calib.txt），只能显示像素中心");
+        return false;
+    }
+    double dist = sqrt(det.dx * det.dx + det.dy * det.dy);
+    if (dist > 0.35) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "视觉对中被拒绝: 计算位移 %.1fmm 超过 350mm，请检查标定或物料位置", dist * 1000.0);
+        setLastError(msg);
+        return false;
+    }
+    if (dist < 0.0005) {
+        cout << "[相机] 已在目标XY中心，无需移动" << endl;
+        setCurrentCmd("");
+        return true;
+    }
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s: XY对中 (%+.1f, %+.1f)mm", label, det.dx * 1000.0, det.dy * 1000.0);
+    return movePoseDelta(det.dx, det.dy, 0.0, speed, buf);
+}
+
+static bool suctionOnAndWait() {
+    g_msc_out.store(0x04);  // Q4.0 保持吸气
+    cout << "[视觉抓取] 吸盘吸合，等待真空建立..." << endl;
+    bool ok = sleepCancellableMs(3000);
+    if (!ok) g_msc_out.store(0);
+    return ok;
+}
+
+static bool suctionReleaseAndWait() {
+    g_msc_out.store(0x08);  // Q4.1 脉冲释放
+    cout << "[视觉抓取] 吸盘释放脉冲..." << endl;
+    bool ok = sleepCancellableMs(1000);
+    if (g_msc_out.load() == 0x08) g_msc_out.store(0);
+    return ok;
+}
+
+static bool executeVisionPick(const MotionCmd& cmd) {
+    if (!ensurePowered()) return false;
+    if (!waitIdle(30000)) { setLastError("视觉抓取被拒绝: 前一条运动还没结束"); return false; }
+    if (!std::isfinite(cmd.descend_m) || cmd.descend_m <= 0.0 || cmd.descend_m > 0.15) {
+        setLastError("视觉抓取被拒绝: 下探深度须为 1~150mm");
+        return false;
+    }
+
+    // 放置点必须在动作开始前验证，避免已经吸起物料后才发现点位无效。
+    bool has_place = cmd.place_index >= 0;
+    TeachPoint place;
+    if (has_place) {
+        vector<TeachPoint> pts;
+        { lock_guard<mutex> lk(g_teach_mutex); pts = g_teach_points; }
+        if (cmd.place_index >= (int)pts.size()) {
+            setLastError("视觉抓取被拒绝: 放置示教点下标不存在");
+            return false;
+        }
+        place = pts[(size_t)cmd.place_index];
+    }
+
+    double speed = cmd.speed < 1 ? 1 : cmd.speed;
+    if (speed > 30.0) {
+        cout << "[视觉抓取] 速度 " << speed << " 超过第一版安全上限 30，已限速" << endl;
+        speed = 30.0;
+    }
+
+    if (!executeVisionCenter(cmd.vision_shape, speed, "视觉抓取")) return false;
+
+    if (!movePoseDelta(0.0, 0.0, -cmd.descend_m, speed, "视觉抓取: 下探拾取")) return false;
+    setCurrentCmd("视觉抓取: 吸盘吸合");
+    if (!suctionOnAndWait()) {
+        setLastError("视觉抓取已取消: 吸合等待被停止");
+        return false;
+    }
+    cout << "[视觉抓取] 吸合完成，抬升" << endl;
+    if (!movePoseDelta(0.0, 0.0, cmd.descend_m, speed, "视觉抓取: 拾取后抬升")) return false;
+
+    if (has_place) {
+        std::string move_label = "视觉抓放: 移动到放置点 " + place.name;
+        bool moved = (place.kind == 1)
+                         ? executeMoveL(place.pose, true, speed, move_label)
+                         : executeMoveJ(place.pose, speed, move_label, 0.05);
+        if (!moved) return false;
+        if (!movePoseDelta(0.0, 0.0, -cmd.descend_m, speed, "视觉抓放: 下探放置")) return false;
+        setCurrentCmd("视觉抓放: 吸盘释放");
+        if (!suctionReleaseAndWait()) {
+            setLastError("视觉抓放已取消: 释放等待被停止");
+            return false;
+        }
+        if (!movePoseDelta(0.0, 0.0, cmd.descend_m, speed, "视觉抓放: 放置后抬升")) return false;
+    }
+
+    setCurrentCmd("");
+    cout << "[视觉抓取] 流程完成" << endl;
+    return true;
+}
+
 // 规划线程主循环: 按队列顺序逐条执行; 回放途中可被 /stop 取消
 void motion_thread() {
     while (true) {
@@ -1036,6 +1271,17 @@ void motion_thread() {
                 executeMoveL(pose, true, cmd.speed > 0 ? cmd.speed : 50, buf);
                 break;
             }
+            case MT_VISION_DETECT: {
+                VisionResult det;
+                runVisionDetect(cmd.vision_shape, det, "相机识别");
+                break;
+            }
+            case MT_VISION_CENTER:
+                executeVisionCenter(cmd.vision_shape, cmd.speed > 0 ? cmd.speed : 30, "视觉对中");
+                break;
+            case MT_VISION_PICK:
+                executeVisionPick(cmd);
+                break;
             case MT_PLAY: {
                 // 示教回放: 从当前位置直接依次到每个示教点 (点间不回零位)。
                 // 连续性保护: 每段到达后等实际反馈进入目标 2° 内再规划下一段, 超时就停并报错, 防止起点快照异常时跳位。
@@ -1167,6 +1413,12 @@ static string okJson(const string& msg) {
 static string errJson(const string& msg) {
     return string("{\"ok\":false,\"error\":\"") + jsonEscape(msg) + "\"}";
 }
+static int parseVisionShape(const string& s) {
+    if (s == "circle") return VISION_SHAPE_CIRCLE;
+    if (s == "rect" || s == "square") return VISION_SHAPE_RECT;
+    if (s == "trapezoid" || s == "ladder") return VISION_SHAPE_TRAPEZOID;
+    return VISION_SHAPE_ANY;
+}
 
 // ==================== HTTP 服务 ====================
 void http_server_thread() {
@@ -1184,12 +1436,15 @@ void http_server_thread() {
     svr.Get("/status", [](const httplib::Request&, httplib::Response& res) {
         RobotStatus s;
         { lock_guard<mutex> lock(g_status_mutex); s = g_robot_status; }
-        char json[1024];
+        char json[2048];
         snprintf(json, sizeof(json),
             "{\"joints\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],"
             "\"tool_xyz\":[%.4f,%.4f,%.4f],\"tool_rpy\":[%.4f,%.4f,%.4f],"
             "\"powered\":%s,\"moving\":%s,\"busy\":%s,\"demo\":%s,"
             "\"msc_out\":%d,\"teach_count\":%d,"
+            "\"vision_ready\":%s,\"vision_calibrated\":%s,\"vision_ok\":%s,\"vision_shape\":%d,"
+            "\"vision_pu\":%.1f,\"vision_pv\":%.1f,\"vision_dx\":%.4f,\"vision_dy\":%.4f,\"vision_radius\":%.1f,"
+            "\"vision_text\":\"%s\","
             "\"current_cmd\":\"%s\",\"last_error\":\"%s\"}",
             s.joint_angles[0], s.joint_angles[1], s.joint_angles[2],
             s.joint_angles[3], s.joint_angles[4], s.joint_angles[5],
@@ -1198,6 +1453,10 @@ void http_server_thread() {
             s.is_powered ? "true" : "false", s.is_moving ? "true" : "false",
             s.busy ? "true" : "false", s.is_demo ? "true" : "false",
             s.msc_out, s.teach_count,
+            s.vision_ready ? "true" : "false", s.vision_calibrated ? "true" : "false",
+            s.vision_ok ? "true" : "false", s.vision_shape,
+            s.vision_pu, s.vision_pv, s.vision_dx, s.vision_dy, s.vision_radius,
+            jsonEscape(s.vision_text).c_str(),
             jsonEscape(s.current_cmd).c_str(), jsonEscape(s.last_error).c_str());
         res.set_content(json, "application/json");
     });
@@ -1299,6 +1558,47 @@ void http_server_thread() {
         double sp = 50; if (jsonGetDouble(req.body, "speed", sp)) c.speed = sp;
         enqueueCmd(c);
         res.set_content(okJson("笛卡尔步进命令已下发"), "application/json");
+    });
+
+    // POST /vision/detect {"shape":"any|circle|rect|trapezoid"} 只识别，不运动
+    svr.Post("/vision/detect", [](const httplib::Request& req, httplib::Response& res) {
+        MotionCmd c; c.type = MT_VISION_DETECT;
+        string shapeStr = "any"; jsonGetString(req.body, "shape", shapeStr);
+        c.vision_shape = parseVisionShape(shapeStr);
+        enqueueCmd(c);
+        res.set_content(okJson("相机识别命令已下发，结果看状态卡"), "application/json");
+    });
+
+    // POST /vision/center {"shape":"any|...","speed":30} 识别并做一次XY对中
+    svr.Post("/vision/center", [](const httplib::Request& req, httplib::Response& res) {
+        MotionCmd c; c.type = MT_VISION_CENTER;
+        string shapeStr = "any"; jsonGetString(req.body, "shape", shapeStr);
+        c.vision_shape = parseVisionShape(shapeStr);
+        double sp = 30; if (jsonGetDouble(req.body, "speed", sp)) c.speed = sp;
+        enqueueCmd(c);
+        res.set_content(okJson("视觉对中命令已下发"), "application/json");
+    });
+
+    // POST /vision/pick {"shape":"any|...","speed":30,"descend_mm":65,"place_index":-1}
+    // place_index 为示教点下标（放置点应记录在悬停高度），-1 表示只拾取抬升不放置
+    svr.Post("/vision/pick", [](const httplib::Request& req, httplib::Response& res) {
+        MotionCmd c; c.type = MT_VISION_PICK;
+        string shapeStr = "any"; jsonGetString(req.body, "shape", shapeStr);
+        c.vision_shape = parseVisionShape(shapeStr);
+        double sp = 30; if (jsonGetDouble(req.body, "speed", sp)) c.speed = sp;
+        double dm = 65; if (jsonGetDouble(req.body, "descend_mm", dm)) c.descend_m = dm / 1000.0;
+        if (c.descend_m <= 0.0 || c.descend_m > 0.15) {
+            res.set_content(errJson("参数错误: descend_mm 须为 1~150"), "application/json"); return;
+        }
+        double pidx = -1; if (jsonGetDouble(req.body, "place_index", pidx)) c.place_index = (int)pidx;
+        if (c.place_index >= 0) {
+            lock_guard<mutex> lk(g_teach_mutex);
+            if (c.place_index >= (int)g_teach_points.size()) {
+                res.set_content(errJson("参数错误: place_index 示教点不存在"), "application/json"); return;
+            }
+        }
+        enqueueCmd(c);
+        res.set_content(okJson(c.place_index >= 0 ? "视觉抓放命令已下发" : "视觉拾取命令已下发"), "application/json");
     });
 
     // POST /stop 停止当前运动并清空待执行队列 (示教回放也会被取消)
@@ -1453,6 +1753,21 @@ int main(int argc, char* argv[]) {
     } else if (StartEC() != 0) {
         g_demo_mode.store(true);
         cout << "[WARN] EtherCAT 初始化失败, 自动回退到演示模式。真机请用 sudo 运行并检查配置!" << endl;
+    }
+
+    // 3b. 末端相机: 演示模式自动使用假检测；真实模式打开失败只禁用识别，不阻断机械臂控制。
+    visionDetector().setDemoMode(g_demo_mode.load());
+    visionDetector().loadCalibration("vision_calib.txt");
+    {
+        bool vision_ready = visionDetector().init();
+        g_vision_ready.store(vision_ready);
+        g_vision_calibrated.store(visionDetector().calibrated());
+        if (vision_ready) {
+            cout << "[相机] 已就绪, 标定状态: " << (visionDetector().calibrated() ? "已标定" : "未标定(只能识别像素)") << endl;
+        } else {
+            cout << "[相机] 未就绪: " << visionDetector().lastError() << endl;
+        }
+        publishStatus(false);
     }
 
     // 4. 实时线程 + 规划线程

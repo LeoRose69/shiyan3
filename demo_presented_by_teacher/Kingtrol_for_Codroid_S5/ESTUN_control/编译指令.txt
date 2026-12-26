@@ -1,0 +1,7 @@
+g++ -o test.out main.cpp roscomm.cpp axis.cpp general_6s.cpp webui.cpp libethercat.a -lrt -lpthread -std=c++11
+
+使用时：
+sudo /etc/init.d/ethercat start
+sudo ./test.out
+
+工控机本机浏览器访问: http://127.0.0.1:8080
