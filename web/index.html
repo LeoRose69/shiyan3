@@ -202,6 +202,15 @@
         .teach-list { margin: 10px 0; padding-left: 22px; line-height: 1.9; }
         .teach-list button { padding: 2px 10px; font-size: 0.85em; margin-left: 10px; }
         .hidden { display: none !important; }
+        .draw-preview {
+            display: block;
+            width: 100%;
+            height: auto;
+            margin-top: 12px;
+            border: 1px solid #d1d5db;
+            border-radius: 8px;
+            background: #fff;
+        }
 
         /* 连接状态 (必须写在下方窄屏媒体查询之前, 否则手机上 top 与 bottom 同时生效会把徽标拉成满屏高竖条) */
         .connection-status {
@@ -525,6 +534,43 @@
             <div class="hint">安全顺序：先固定拍照位并确认标定状态，再仅识别，然后XY对中，最后才下探。下探深度从当前悬停位向下走，请先按物料和吸盘长度改好；放置点应记录在放置面悬停高度的示教点，未标定或目标不可达时会自动停下并报错。</div>
         </div>
 
+        <!-- 图片绘画: 上传线稿 -> 生成轨迹 -> 固定纸面执行 -->
+        <div class="card">
+            <h2>图片绘画（固定纸面）</h2>
+            <div class="hint" id="drawText">尚未生成轨迹。先把笔装好、纸固定在桌面，并把机器人移到纸面上方；第1次请先悬空试运行完整路径。</div>
+            <div class="form-grid">
+                <div class="field">
+                    <label>线稿图片（黑白线条优先）</label>
+                    <input type="file" id="drawImage" accept="image/*">
+                </div>
+                <div class="field"><label>绘图区宽度 (mm)</label><input type="number" id="drawWidth" value="220" step="10" min="50" max="500"></div>
+                <div class="field"><label>绘图区高度 (mm)</label><input type="number" id="drawHeight" value="160" step="10" min="30" max="500"></div>
+            </div>
+            <div class="form-grid">
+                <div class="field"><label>纸面中心 X (mm)</label><input type="number" id="drawCenterX" value="140" step="1" placeholder="点右侧按钮"></div>
+                <div class="field"><label>纸面中心 Y (mm)</label><input type="number" id="drawCenterY" value="477" step="1" placeholder="点右侧按钮"></div>
+                <div class="field"><label>落笔高度 Z (mm)</label><input type="number" id="drawPenZ" value="288" step="0.5" placeholder="笔尖刚触纸时记录"></div>
+            </div>
+            <div class="form-grid">
+                <div class="field"><label>抬笔高度 (mm)</label><input type="number" id="drawLift" value="15" step="1" min="5" max="50"></div>
+                <div class="field"><label>压笔深度 (mm)</label><input type="number" id="drawPress" value="1.2" step="0.1" min="0" max="3"></div>
+                <div class="field"><label>速度 mm/s（上限50）</label><input type="number" id="drawSpeed" value="30" step="1" min="1" max="50"></div>
+            </div>
+            <div class="btn-group">
+                <button class="btn-move btn-small" id="btnDrawFillCenter">用当前TCP填纸面中心</button>
+                <button class="btn-move btn-small" id="btnDrawRecordZ">记录当前Z为落笔高度</button>
+                <button class="btn-move btn-small" id="btnDrawPlanePoint">记录纸面高度点</button>
+            </div>
+            <div class="hint" id="drawPlaneText">纸面高度点：0/3（建议：依次在四角和中心触纸后点记录，至少 3 个）</div>
+            <div class="btn-group">
+                <button class="btn-move btn-small" id="btnDrawGenerate">上传并生成轨迹</button>
+                <button class="btn-move btn-small" id="btnDrawTest">生成方向测试线</button>
+                <button class="btn-stop btn-small" id="btnDrawStart">开始绘画</button>
+            </div>
+            <img id="drawPreview" class="draw-preview hidden" alt="绘画轨迹预览图">
+            <div class="hint">坐标约定：图片等比例放入绘图区，图片中心对准纸面中心，图片右方对应机器人 +X，图片上方对应机器人 +Y；纸不要转角度。纸面中心填的是“笔尖对准纸面中心时”的TCP XY。落笔高度填笔尖刚接触纸面时的TCP Z；记录5~9个纸面高度点（四角+中心）后按高度图逐点计算落笔高度（坡度异常的拟合会自动弃用、只用固定落笔高度），并在此基础上再压“压笔深度”。第1次调试可把落笔高度设高约10mm，先悬空看完整路径和姿态，再真正落笔。程序只保留黑白线条的中心轨迹，不做填充和彩色绘图。</div>
+        </div>
+
         <!-- IO 卡片 -->
         <div class="card">
             <h2>数字 IO (MSC 输出)</h2>
@@ -540,6 +586,6 @@
     </div>
 
     <!-- 引入逻辑脚本 -->
-    <script src="app.js?v=4"></script>
+    <script src="app.js?v=6"></script>
 </body>
 </html>

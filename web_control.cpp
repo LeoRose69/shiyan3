@@ -37,6 +37,8 @@
 #include <deque>
 #include <vector>
 #include <algorithm>
+#include <cctype>
+#include <utility>
 #include <unistd.h>
 #include <time.h>
 #include <sched.h>
@@ -73,6 +75,17 @@ atomic<double> g_vision_pv(0.0);
 atomic<double> g_vision_dx(0.0);
 atomic<double> g_vision_dy(0.0);
 atomic<double> g_vision_radius(0.0);
+atomic<bool> g_draw_ready(false);
+atomic<int>  g_draw_strokes(0);
+atomic<int>  g_draw_points(0);
+atomic<int>  g_draw_gen_id(0);
+struct DrawStrokePath {
+    vector<pair<double, double> > pts;  // XY 点(米)
+    bool join;                          // true=尖角续笔: 与上一子笔一起不抬笔
+    DrawStrokePath() : join(false) {}
+};
+static vector<DrawStrokePath> g_draw_path;  // 绘画轨迹: 只在规划线程生成/读取
+static mutex g_draw_mutex;
 
 // 规划队列: 规划线程算出轨迹后先放这里 (带锁), 实时线程再搬进运动库队列。
 // 为什么多这一层? 运动库队列是 std::deque, 规划线程一边 push_back、实时线程一边 pop_front
@@ -82,6 +95,7 @@ static deque<double> g_pending_traj;
 static mutex g_pending_mutex;
 atomic<bool> g_stop_requested(false);   // /stop 标志: 实时线程在周期开头处理 (清运动库队列)
 atomic<long> g_queue_remaining(0);
+atomic<long> g_sample_counter(0);       // 实时线程已消费的轨迹样本总数(单调递增), 分块纠偏同步用, 不依赖队列剩余量的时序估计
 static double g_last_end_q[6] = {0, 0, 0, 0, 0, 0};  // 规划线程用: 上一条成功运动的终点关节角 (回放连续性保护)
 static bool g_last_end_valid = false;      // 待执行点总数 = 规划队列 + 运动库队列 (实时线程更新, 规划线程只读它等空闲)
 
@@ -127,6 +141,11 @@ struct RobotStatus {
     double vision_dy;
     double vision_radius;
     string vision_text;
+    bool   draw_ready;
+    int    draw_strokes;
+    int    draw_points;
+    int    draw_gen_id;
+    string draw_text;
     string current_cmd;             // 当前正在执行的命令描述
     string last_error;              // 最近一次错误/拒绝原因 (给网页看)
 } g_robot_status;                   // 机械臂的当前状态。快照，服务于HTTP线程
@@ -144,6 +163,10 @@ void setCurrentCmd(const string& msg) {
 void setVisionText(const string& msg) {
     lock_guard<mutex> lock(g_status_mutex);
     g_robot_status.vision_text = msg;
+}
+void setDrawText(const string& msg) {
+    lock_guard<mutex> lock(g_status_mutex);
+    g_robot_status.draw_text = msg;
 }
 
 // 把运动库当前关节角 + 正运动学结果发布到共享状态 (实时线程调用)
@@ -177,7 +200,11 @@ void publishStatus(bool moving) {
     g_robot_status.vision_dx = g_vision_dx.load();
     g_robot_status.vision_dy = g_vision_dy.load();
     g_robot_status.vision_radius = g_vision_radius.load();
-    // vision_text 只由规划线程在识别完成后更新, 实时发布不覆盖它
+    g_robot_status.draw_ready = g_draw_ready.load();
+    g_robot_status.draw_strokes = g_draw_strokes.load();
+    g_robot_status.draw_points = g_draw_points.load();
+    g_robot_status.draw_gen_id = g_draw_gen_id.load();
+    // vision_text/draw_text 只由规划线程在识别/生成完成后更新, 实时发布不覆盖它们
 }
 
 // 规划线程读取当前关节快照 (用共享状态, 不直接碰实时线程的数据)
@@ -550,6 +577,7 @@ void cyclic_task() {
                 int inc[6];
                 for (int i = 0; i < 6; i++) inc[i] = g_general_6s->set_target_pos_to_servo(i);
                 g_general_6s->set_act_inc(inc);   // 把目标点当作实际位置 (匀速跟随, 仅调试用)
+                g_sample_counter.fetch_add(1);
             }
             updateRemaining();
             if (cycle % 10 == 0)
@@ -587,6 +615,7 @@ void cyclic_task() {
             for (int i = 0; i < 6; i++)
                 EC_WRITE_S32(domain1_pd + offset.target_position[i],
                              g_general_6s->set_target_pos_to_servo(i));
+            g_sample_counter.fetch_add(1);
         }
 
         // 夹爪数字输出 (每周期写当前值, 网页 IO 命令改的就是这个 atomic 变量)
@@ -786,7 +815,14 @@ void loadTeachPoints() {
 }
 
 // ==================== 运动规划线程 (唯一算轨迹+下发的地方) ====================
-enum MotionType { MT_HOME, MT_CANDLE, MT_MOVEJ, MT_MOVEL, CMD_JOG, CMD_CARTJOG, MT_VISION_DETECT, MT_VISION_CENTER, MT_VISION_PICK, MT_PLAY, MT_STOP, MT_IO_PULSE };
+enum MotionType { MT_HOME, MT_CANDLE, MT_MOVEJ, MT_MOVEL, CMD_JOG, CMD_CARTJOG, MT_VISION_DETECT, MT_VISION_CENTER, MT_VISION_PICK, MT_DRAW_GENERATE, MT_DRAW, MT_PLAY, MT_STOP, MT_IO_PULSE };
+struct DrawHeightPt {
+    double x;
+    double y;
+    double z;
+    DrawHeightPt() : x(0.0), y(0.0), z(0.0) {}
+    DrawHeightPt(double xx, double yy, double zz) : x(xx), y(yy), z(zz) {}
+};
 struct MotionCmd {
     MotionType type;
     double v[6];        // movej: 目标关节角(度) / movel: x y z yaw pitch roll(米,弧度,顺序与运动库一致) / jog: v[0]=delta
@@ -797,8 +833,19 @@ struct MotionCmd {
     int    vision_shape; // 相机识别: VISION_SHAPE_ANY/CIRCLE/RECT/TRAPEZOID
     int    place_index;  // 视觉抓放放置点下标, -1=只抓起不放置
     double descend_m;    // 视觉抓取/放置下探深度 (米)
+    string draw_input;   // 绘画生成用: 已保存到运行目录的上传图片文件名
+    double pen_down_z_m; // 绘画执行用: 笔尖接触纸面时的 TCP Z (米)
+    double lift_m;       // 绘画执行用: 落笔后抬起高度 (米)
+    bool   has_plane;    // 绘画执行用: 是否给出纸面平面 z=a*x+b*y+c (米)
+    double plane_a;
+    double plane_b;
+    double plane_c;
+    double press_m;      // 绘画执行用: 在接触高度之上再压低的深度 (米)
+    vector<DrawHeightPt> draw_hpts;  // 绘画执行用: 实测纸面高度点(米), >=3 时做 IDW 高度修正
     MotionCmd() : type(MT_STOP), speed(30), joint(0), has_rpy(false), io_byte(0),
-                  vision_shape(VISION_SHAPE_ANY), place_index(-1), descend_m(0.065) {
+                  vision_shape(VISION_SHAPE_ANY), place_index(-1), descend_m(0.065),
+                  pen_down_z_m(0.0), lift_m(0.015), has_plane(false),
+                  plane_a(0.0), plane_b(0.0), plane_c(0.0), press_m(0.0012) {
         for (int i = 0; i < 6; i++) v[i] = 0;
     }
 };
@@ -1212,6 +1259,627 @@ static bool executeVisionPick(const MotionCmd& cmd) {
     return true;
 }
 
+// ==================== 图片绘画: 生成轨迹 + 按笔画执行 ====================
+// 生成在规划线程调用本机 Python 脚本 image_to_path.py: 只读运行目录里的
+// draw_input.* / draw_path.csv / draw_preview.png 三个固定文件名, 参数全部
+// 已经在 HTTP 入口校验并格式化成数字, 不把用户原始字符串拼进 shell。
+static string trimCopy(const string& s) {
+    size_t b = 0;
+    while (b < s.size() && std::isspace((unsigned char)s[b])) b++;
+    size_t e = s.size();
+    while (e > b && std::isspace((unsigned char)s[e - 1])) e--;
+    return s.substr(b, e - b);
+}
+static string lastNonEmptyLine(const string& s) {
+    std::istringstream in(s);
+    string line, last;
+    while (std::getline(in, line)) {
+        string t = trimCopy(line);
+        if (!t.empty()) last = t;
+    }
+    return last;
+}
+static bool runDrawGeneratorCommand(const string& command, string& output) {
+    output.clear();
+#ifdef _WIN32
+    FILE* pipe = _popen(command.c_str(), "r");
+#else
+    FILE* pipe = popen(command.c_str(), "r");
+#endif
+    if (!pipe) return false;
+    char buf[512];
+    while (std::fgets(buf, sizeof(buf), pipe) != NULL) output += buf;
+#ifdef _WIN32
+    int code = _pclose(pipe);
+#else
+    int code = pclose(pipe);
+#endif
+    return code == 0;
+}
+static bool parseDrawCsv(vector<DrawStrokePath>& strokes, int& totalPoints, string& error) {
+    strokes.clear();
+    totalPoints = 0;
+    std::ifstream in("draw_path.csv");
+    if (!in) { error = "未生成 draw_path.csv"; return false; }
+    string line;
+    if (!std::getline(in, line)) { error = "draw_path.csv 为空"; return false; }
+    if (trimCopy(line).rfind("stroke", 0) != 0) { error = "draw_path.csv 表头不正确"; return false; }
+    int currentId = -999999;
+    while (std::getline(in, line)) {
+        if (trimCopy(line).empty()) continue;
+        vector<string> parts;
+        size_t start = 0;
+        while (true) {
+            size_t pos = line.find(',', start);
+            if (pos == string::npos) { parts.push_back(line.substr(start)); break; }
+            parts.push_back(line.substr(start, pos - start));
+            start = pos + 1;
+        }
+        if (parts.size() < 3) { error = "draw_path.csv 行格式错误: " + line; return false; }
+        string action = parts.size() >= 4 ? trimCopy(parts[3]) : "";
+        if (action == "up") continue;  // 抬笔行不算路径点
+        int sid = 0;
+        try { sid = std::stoi(trimCopy(parts[0])); }
+        catch (...) { error = "draw_path.csv 笔号错误: " + line; return false; }
+        char* end = nullptr;
+        double x = std::strtod(parts[1].c_str(), &end);
+        if (end == parts[1].c_str()) { error = "draw_path.csv X错误: " + line; return false; }
+        double y = std::strtod(parts[2].c_str(), &end);
+        if (end == parts[2].c_str()) { error = "draw_path.csv Y错误: " + line; return false; }
+        if (!std::isfinite(x) || !std::isfinite(y)) { error = "draw_path.csv 坐标不是有限数"; return false; }
+        if (sid != currentId) {
+            DrawStrokePath sp;
+            sp.join = (action == "join");  // 尖角续笔: 与上一子笔一起不抬笔
+            strokes.push_back(sp);
+            currentId = sid;
+        }
+        strokes.back().pts.push_back(make_pair(x / 1000.0, y / 1000.0));
+        totalPoints++;
+        if ((int)strokes.size() > 300) { error = "笔画数超过 300，请换更简单的线稿"; return false; }
+        if (totalPoints > 12000) { error = "路径点超过 12000，请减小绘图区或换更简单的线稿"; return false; }
+    }
+    vector<DrawStrokePath> filtered;
+    int filteredPoints = 0;
+    for (size_t i = 0; i < strokes.size(); i++) {
+        if (strokes[i].pts.size() >= 2) {
+            filtered.push_back(strokes[i]);
+            filteredPoints += (int)strokes[i].pts.size();
+        }
+    }
+    strokes.swap(filtered);
+    totalPoints = filteredPoints;
+    if (strokes.empty()) { error = "CSV 中没有有效笔画"; return false; }
+    return true;
+}
+static bool executeDrawGenerate(const MotionCmd& cmd) {
+    setCurrentCmd("生成绘画轨迹");
+    setDrawText("正在生成绘画轨迹，请稍候...");
+    g_draw_ready.store(false);
+    g_draw_strokes.store(0);
+    g_draw_points.store(0);
+    { lock_guard<mutex> lk(g_draw_mutex); g_draw_path.clear(); }
+
+#ifdef _WIN32
+    const char* pythonExe = "python";
+#else
+    const char* pythonExe = "python3";
+#endif
+    char command[1024];
+    snprintf(command, sizeof(command),
+             "%s image_to_path.py %s draw_path.csv draw_preview.png "
+             "--width-mm %.3f --height-mm %.3f --center-x-mm %.3f --center-y-mm %.3f 2>&1",
+             pythonExe, cmd.draw_input.c_str(), cmd.v[0], cmd.v[1], cmd.v[2], cmd.v[3]);
+    string output;
+    if (!runDrawGeneratorCommand(command, output)) {
+        string detail = lastNonEmptyLine(output);
+        if (detail.empty()) detail = "请检查 image_to_path.py 与 Python/OpenCV 环境";
+        string msg = "轨迹生成失败: " + detail;
+        setDrawText(msg);
+        setLastError(msg);
+        setCurrentCmd("");
+        return false;
+    }
+    vector<DrawStrokePath> strokes;
+    int points = 0;
+    string error;
+    if (!parseDrawCsv(strokes, points, error)) {
+        string msg = "轨迹生成失败: " + error;
+        setDrawText(msg);
+        setLastError(msg);
+        setCurrentCmd("");
+        return false;
+    }
+    double lengthMm = 0.0;
+    int logicalStrokes = 0;
+    for (size_t i = 0; i < strokes.size(); i++) {
+        if (!strokes[i].join) logicalStrokes++;
+        for (size_t j = 1; j < strokes[i].pts.size(); j++) {
+            double dx = strokes[i].pts[j].first - strokes[i].pts[j - 1].first;
+            double dy = strokes[i].pts[j].second - strokes[i].pts[j - 1].second;
+            lengthMm += sqrt(dx * dx + dy * dy) * 1000.0;
+        }
+    }
+    if (logicalStrokes == 0) logicalStrokes = (int)strokes.size();
+    { lock_guard<mutex> lk(g_draw_mutex); g_draw_path = strokes; }
+    int gen = g_draw_gen_id.load() + 1;
+    g_draw_gen_id.store(gen);
+    g_draw_strokes.store(logicalStrokes);
+    g_draw_points.store(points);
+    g_draw_ready.store(true);
+    char text[384];
+    snprintf(text, sizeof(text), "轨迹已生成: %d 笔(%d段), %d 点, 约 %.0f mm。请核对预览图、纸面中心和落笔高度后开始。",
+             logicalStrokes, (int)strokes.size(), points, lengthMm);
+    setDrawText(text);
+    cout << "[绘画] " << text << " | " << lastNonEmptyLine(output) << endl;
+    setCurrentCmd("");
+    return true;
+}
+static bool moveToDrawPoint(double x, double y, double z, double speed, const std::string& label) {
+    double q[6], xyz[3], rpy[3];
+    getSnapshotJoints(q);
+    if (!calcToolPose(q, xyz, rpy)) { setLastError(label + "正运动学失败"); return false; }
+    double pose[6] = {x, y, z, rpy[0], rpy[1], rpy[2]};  // 姿态始终保持当前姿态, 笔尖方向不变
+    return executeMoveL(pose, true, speed, label);
+}
+
+// 连续轨迹执行辅助: 先把整幅图的每个路径点逆解成关节角并预检,
+// 再按整笔弧长生成梯形速度轮廓的关节轨迹 (峰值速度≈设定巡航速度, 起止速度为0, 中间不逐点停)。
+// 速度轮廓在离线生成时用两次121ms滑动平均平滑(等效限加加速度), 避免梯形
+// 加速段切换点出现加速度阶跃, 减少对伺服/结构共振的激励。
+struct DrawIkPoint {
+    double q[6];
+    double cum;  // 距本笔起点的弧长 (米)
+};
+static bool buildDrawStrokeTraj(const vector<DrawIkPoint>& pts, double speedMmS, deque<double>& traj) {
+    traj.clear();
+    if (pts.size() < 2 || speedMmS <= 0) return false;
+    double total = pts.back().cum;
+    if (total <= 0 || !std::isfinite(total)) return false;
+    const double Lmm = total * 1000.0;
+    const double V = speedMmS;          // 巡航速度 (mm/s), 不再是五次曲线的平均速度
+    const double A = 140.0;             // 加速度 (mm/s^2), 比旧250更gentle, 再由滑动平均摊开加加速度
+    double Vp, ta, tc;
+    double daCruise = V * V / (2.0 * A);
+    if (2.0 * daCruise >= Lmm) {        // 短线: 三角形轮廓, 峰值速度达不到巡航值
+        Vp = sqrt(A * Lmm);
+        ta = Vp / A;
+        tc = 0.0;
+    } else {
+        Vp = V;
+        ta = V / A;
+        tc = (Lmm - 2.0 * daCruise) / V;
+    }
+    const double T0 = 2.0 * ta + tc;
+    if (!(T0 > 0.0) || !std::isfinite(T0)) return false;
+    auto velAt = [&](double te) -> double {
+        if (te <= 0.0 || te >= T0) return 0.0;
+        if (te < ta) return A * te;
+        if (te < ta + tc) return Vp;
+        return A * (T0 - te);
+    };
+    const int PAD = 75;                 // 两侧留白(ms), 容纳平滑窗口的尾巴
+    const int WIN = 121;                // 滑动平均窗口(ms)
+    const int HW = WIN / 2;
+    double timeScale = 1.0;
+    for (int attempt = 0; attempt < 6; attempt++) {
+        double T = T0 * timeScale;
+        int baseN = (int)ceil(T * 1000.0) + 1;
+        int M = baseN + 2 * PAD;
+        vector<double> vel((size_t)M, 0.0), smoothed((size_t)M, 0.0), sarr((size_t)M, 0.0);
+        for (int i = 0; i < M; i++) vel[(size_t)i] = velAt(((double)i - PAD) * 0.001 / timeScale);
+        for (int pass = 0; pass < 2; pass++) {
+            vector<double> pref((size_t)M + 1, 0.0);
+            for (int i = 0; i < M; i++) pref[(size_t)i + 1] = pref[(size_t)i] + vel[(size_t)i];
+            for (int i = 0; i < M; i++) {
+                int lo = i - HW < 0 ? 0 : i - HW;
+                int hi = i + HW >= M ? M - 1 : i + HW;
+                smoothed[(size_t)i] = (pref[(size_t)hi + 1] - pref[(size_t)lo]) / (double)WIN;
+            }
+            vel.swap(smoothed);
+        }
+        double distM = 0.0;
+        for (int i = 1; i < M; i++) distM += 0.5 * (vel[(size_t)i - 1] + vel[(size_t)i]) * 0.001;
+        if (!(distM > 0.0) || !std::isfinite(distM)) return false;
+        double shrink = total / distM;
+        for (int i = 1; i < M; i++)
+            sarr[(size_t)i] = sarr[(size_t)i - 1] + 0.5 * (vel[(size_t)i - 1] + vel[(size_t)i]) * 0.001 * shrink;
+        sarr[(size_t)M - 1] = total;
+
+        deque<double> cand;
+        size_t seg = 0;
+        for (int i = 0; i < M; i++) {
+            double s = sarr[(size_t)i];
+            if (s < 0.0) s = 0.0;
+            if (s > total) s = total;
+            while (seg + 1 < pts.size() - 1 && pts[seg + 1].cum < s) seg++;
+            double segLen = pts[seg + 1].cum - pts[seg].cum;
+            double frac = segLen > 1e-12 ? (s - pts[seg].cum) / segLen : 0.0;
+            if (frac < 0) frac = 0;
+            if (frac > 1) frac = 1;
+            if (i == M - 1) frac = 1.0;
+            for (int j = 0; j < 6; j++) {
+                double a = pts[seg].q[j], b = pts[seg + 1].q[j];
+                cand.push_back(a + (b - a) * frac);
+            }
+        }
+        double peak = 0;
+        size_t m = cand.size() / 6;
+        for (size_t k = 1; k < m; k++) {
+            for (int j = 0; j < 6; j++) peak = max(peak, fabs(cand[k * 6 + j] - cand[(k - 1) * 6 + j]));
+        }
+        if (peak <= 0.05) { traj.swap(cand); return true; }
+        timeScale *= (peak / 0.05);  // 关节太快就整段拉长, 形状不变
+    }
+    return false;
+}
+static bool executeDraw(const MotionCmd& cmd) {
+    vector<DrawStrokePath> strokes;
+    { lock_guard<mutex> lk(g_draw_mutex); strokes = g_draw_path; }
+    if (strokes.empty()) {
+        setDrawText("还没有绘画轨迹，请先上传图片并生成轨迹。");
+        setLastError("绘画被拒绝: 还没有生成轨迹");
+        return false;
+    }
+    bool planeBad = cmd.has_plane &&
+                   (!std::isfinite(cmd.plane_a) || !std::isfinite(cmd.plane_b) || !std::isfinite(cmd.plane_c) ||
+                    fabs(cmd.plane_a) > 0.05 || fabs(cmd.plane_b) > 0.05 || fabs(cmd.plane_c) > 3.0);
+    bool hptsBad = cmd.draw_hpts.size() > 12;
+    for (size_t i = 0; i < cmd.draw_hpts.size() && !hptsBad; i++) {
+        const DrawHeightPt& hp = cmd.draw_hpts[i];
+        if (!std::isfinite(hp.x) || !std::isfinite(hp.y) || !std::isfinite(hp.z) ||
+            fabs(hp.x) > 3.0 || fabs(hp.y) > 3.0 || hp.z < -0.5 || hp.z > 2.0) hptsBad = true;
+    }
+    if (!std::isfinite(cmd.pen_down_z_m) || !std::isfinite(cmd.lift_m) || !std::isfinite(cmd.press_m) ||
+        cmd.lift_m < 0.005 || cmd.lift_m > 0.050 || cmd.press_m < 0.0 || cmd.press_m > 0.003 || planeBad || hptsBad) {
+        setDrawText("绘画参数错误: 抬笔高度须为 5~50mm、压笔深度须为 0~3mm，并填写落笔高度 Z。");
+        setLastError("绘画被拒绝: 落笔高度、抬笔高度或压笔深度参数错误");
+        return false;
+    }
+    if (!ensurePowered()) { setDrawText("绘画失败: 伺服未上电。"); return false; }
+    if (!waitIdle(30000)) {
+        setDrawText("绘画被拒绝: 前一条运动还没结束。");
+        setLastError("绘画被拒绝: 前一条运动还没结束");
+        return false;
+    }
+    double speed = cmd.speed < 1 ? 1 : cmd.speed;
+    if (speed > 50.0) {
+        cout << "[绘画] 速度 " << speed << " 超过第一版安全上限 50mm/s，已限速" << endl;
+        speed = 50.0;
+    }
+    // 逐点落笔高度: 先取固定高度或纸面平面, 再用实测高度点的残差做 IDW 修正
+    // (记录点越密, 纸面不平/模型误差的非线性部分越能被跟住); 最后减压笔深度
+    // 留接触余量。没有高度点时退化为原来的固定高度/平面行为。
+    auto baseZFor = [&](double x, double y) {
+        return cmd.has_plane ? (cmd.plane_a * x + cmd.plane_b * y + cmd.plane_c)
+                             : cmd.pen_down_z_m;
+    };
+    auto downZFor = [&](double x, double y) {
+        double base = baseZFor(x, y);
+        if (cmd.draw_hpts.size() >= 3) {
+            double wsum = 0.0;
+            double csum = 0.0;
+            for (size_t i = 0; i < cmd.draw_hpts.size(); i++) {
+                const DrawHeightPt& hp = cmd.draw_hpts[i];
+                double resid = hp.z - baseZFor(hp.x, hp.y);
+                double d2 = (x - hp.x) * (x - hp.x) + (y - hp.y) * (y - hp.y);
+                double w = 1.0 / (d2 + 0.0001);  // 10mm 尺度防除零
+                wsum += w;
+                csum += w * resid;
+            }
+            if (wsum > 0) {
+                double corr = csum / wsum;
+                // IDW 残差修正限幅 ±1.5mm: 记录噪声(触纸深浅不一致)不应被 IDW 放大成斜坡
+                if (corr > 0.0015) corr = 0.0015;
+                if (corr < -0.0015) corr = -0.0015;
+                base += corr;
+            }
+        }
+        return base - cmd.press_m;
+    };
+    // 诊断: 把本笔实际执行的高度方案打出来, 和真机现象对照可直接判定斜线漂移来源
+    cout << "[绘画诊断] 高度模式=" << (cmd.has_plane ? "平面" : "固定高度")
+         << " penZ=" << cmd.pen_down_z_m * 1000.0 << "mm press=" << cmd.press_m * 1000.0 << "mm"
+         << " lift=" << cmd.lift_m * 1000.0 << "mm 高度点=" << cmd.draw_hpts.size() << "个";
+    if (cmd.has_plane) cout << " plane[a=" << cmd.plane_a << " b=" << cmd.plane_b << " c=" << cmd.plane_c << "]";
+    cout << endl;
+    int logicalStrokes = 0;
+    for (size_t i = 0; i < strokes.size(); i++) if (!strokes[i].join) logicalStrokes++;
+    if (logicalStrokes == 0) logicalStrokes = (int)strokes.size();
+    setCurrentCmd("图片绘画");
+    char text[256];
+    snprintf(text, sizeof(text), "绘画开始: %d 笔。先抬笔，再逐笔落笔，落笔高度 %.1fmm%s。",
+             logicalStrokes, cmd.pen_down_z_m * 1000.0,
+             cmd.draw_hpts.size() >= 3 ? "，已启用纸面高度图补偿" : (cmd.has_plane ? "，已启用纸面平面补偿" : ""));
+    setDrawText(text);
+
+    double q[6], xyz[3], rpy[3];
+    getSnapshotJoints(q);
+    if (!calcToolPose(q, xyz, rpy)) {
+        setDrawText("绘画失败: 正运动学失败。");
+        setLastError("绘画失败: 正运动学失败");
+        setCurrentCmd("");
+        return false;
+    }
+
+    // 全图逆解预检: 在任何落笔运动前算完所有点, 任一点不可达/跳变就整幅停下
+    vector<vector<DrawIkPoint> > allIk;
+    {
+        VectorXd prevQ(6);
+        for (int j = 0; j < 6; j++) prevQ(j) = q[j];
+        bool preOk = true;
+        char preMsg[256] = "";
+        for (size_t si = 0; si < strokes.size() && preOk; si++) {
+            const vector<pair<double, double> >& orig = strokes[si].pts;
+            vector<DrawIkPoint> ik;
+            if (orig.size() < 2) { allIk.push_back(ik); continue; }
+            // 密点: 原路径点间隔约 2.5mm, 直接在关节空间插值会让 TCP 在两点间
+            // 弓起离开纸面 (实测向上走的线最明显)。先在笛卡尔空间补到 ≤0.5mm
+            // 并逐点逆解, 关节插值偏差随之降到可忽略。
+            vector<pair<double, double> > dense;
+            dense.push_back(orig[0]);
+            for (size_t oi = 1; oi < orig.size(); oi++) {
+                double segLen = hypot(orig[oi].first - orig[oi - 1].first,
+                                      orig[oi].second - orig[oi - 1].second);
+                int steps = max(1, (int)ceil(segLen / 0.0005));
+                for (int k = 1; k <= steps; k++) {
+                    double f = (double)k / (double)steps;
+                    pair<double, double> p(orig[oi - 1].first + (orig[oi].first - orig[oi - 1].first) * f,
+                                           orig[oi - 1].second + (orig[oi].second - orig[oi - 1].second) * f);
+                    if (hypot(p.first - dense.back().first, p.second - dense.back().second) > 1e-12)
+                        dense.push_back(p);
+                }
+            }
+            double cum = 0.0;
+            for (size_t pi = 0; pi < dense.size(); pi++) {
+                double z = downZFor(dense[pi].first, dense[pi].second);
+                VectorXd pose(6);
+                pose << dense[pi].first, dense[pi].second, z, rpy[0], rpy[1], rpy[2];
+                VectorXd sol(6);
+                g_general_6s->calc_inverse_kin(g_general_6s->rpy_2_tr(pose), prevQ, sol);
+                bool finite = true;
+                for (int j = 0; j < 6; j++) finite = finite && std::isfinite(sol(j));
+                MatrixXd Te;
+                g_general_6s->calc_forward_kin(sol, Te);
+                double err = 1e9;
+                if (finite && Te.rows() == 4 && Te.cols() == 4) {
+                    VectorXd c = g_general_6s->tr_2_MCS(Te);
+                    err = sqrt(pow(c(0) - pose(0), 2) + pow(c(1) - pose(1), 2) + pow(c(2) - pose(2), 2));
+                }
+                double step = 0;
+                if (pi > 0) for (int j = 0; j < 6; j++) step = max(step, fabs(sol(j) - prevQ(j)));
+                if (!finite || err > 0.002 || step > 8.0) {
+                    snprintf(preMsg, sizeof(preMsg), "绘画预检失败: 第%zu笔第%zu密点不可达或逆解跳变 (误差%.1fmm, 步进%.2f°), 已在落笔前停下",
+                             si + 1, pi + 1, err * 1000.0, step);
+                    preOk = false;
+                    break;
+                }
+                if (pi > 0) cum += hypot(dense[pi].first - dense[pi - 1].first,
+                                         dense[pi].second - dense[pi - 1].second);
+                DrawIkPoint d;
+                for (int j = 0; j < 6; j++) d.q[j] = sol(j);
+                d.cum = cum;
+                ik.push_back(d);
+                prevQ = sol;
+            }
+            if (preOk) allIk.push_back(ik);
+        }
+        if (!preOk) {
+            setDrawText(preMsg);
+            setLastError(preMsg);
+            setCurrentCmd("");
+            return false;
+        }
+    }
+
+    double safeZ0 = downZFor(xyz[0], xyz[1]) + cmd.lift_m;
+    if (fabs(safeZ0 - xyz[2]) > 0.001 &&
+        !movePoseDelta(0.0, 0.0, safeZ0 - xyz[2], speed, "绘画: 抬笔到安全高度")) {
+        setDrawText("绘画停止: 抬笔失败，请检查错误信息。");
+        setCurrentCmd("");
+        return false;
+    }
+
+    bool ok = true;
+    bool penIsDown = false;
+    size_t failedStroke = 0;
+    char label[256];
+    for (size_t si = 0; si < strokes.size() && ok; si++) {
+        const DrawStrokePath& dstroke = strokes[si];
+        const vector<pair<double, double> >& stroke = dstroke.pts;
+        if (stroke.size() < 2) continue;
+        if (g_cancel_seq.load()) { ok = false; failedStroke = si; break; }
+        snprintf(text, sizeof(text), "绘画中: 第 %d/%d 段，请勿移动纸张。", (int)si + 1, (int)strokes.size());
+        setDrawText(text);
+        bool join = dstroke.join && si > 0 && penIsDown;
+        bool nextJoin = (si + 1 < strokes.size() && strokes[si + 1].join);
+        if (join) {
+            // 尖角续笔: 笔不离纸, 原地短暂停一下让速度归零再转弯, 避免直角被画圆
+            if (!sleepCancellableMs(60)) { ok = false; failedStroke = si; break; }
+        } else {
+            double startDown = downZFor(stroke[0].first, stroke[0].second);
+            double startUp = startDown + cmd.lift_m;
+            snprintf(label, sizeof(label), "绘画 第%zu/%zu段 起点移动", si + 1, strokes.size());
+            if (!moveToDrawPoint(stroke[0].first, stroke[0].second, startUp, speed, label)) { ok = false; failedStroke = si; break; }
+            snprintf(label, sizeof(label), "绘画 第%zu/%zu段 落笔", si + 1, strokes.size());
+            if (!moveToDrawPoint(stroke[0].first, stroke[0].second, startDown, speed, label)) { ok = false; failedStroke = si; break; }
+            penIsDown = true;
+            if (!sleepCancellableMs(20)) { ok = false; failedStroke = si; break; }
+        }
+        {   // 分块连续执行: nominal轨迹按100ms时间片入队, 每片前用实际快照修正跟随残差。
+            // 整笔一次开环入队时, 伺服跟随滞后会在中段累积成整条线的宏观弓起
+            // (起止速度为0所以端点无误差), 时间片修正让误差每100ms重新锚定一次。
+            vector<DrawIkPoint> ik = allIk[si];
+            // 直接用全图预检得到的本段关节轨迹。真机日志证明逐段重新种子化
+            // (用落笔后快照作逆解种子) 会让每段选到不同腕部分支, 跟随残差反而剧增, 故已回退。
+            deque<double> traj;
+            snprintf(label, sizeof(label), "绘画 第%zu/%zu笔 连续绘图", si + 1, strokes.size());
+            if (!buildDrawStrokeTraj(ik, speed, traj) || traj.size() < 6) {
+                setLastError("绘画失败: 本笔连续轨迹生成失败");
+                ok = false; failedStroke = si; break;
+            }
+            vector<double> nom(traj.begin(), traj.end());
+            size_t totalSamples = nom.size() / 6;
+            double curQ[6];
+            getSnapshotJoints(curQ);
+            double dev0 = 0;
+            for (int j = 0; j < 6; j++) dev0 = max(dev0, fabs(nom[j] - curQ[j]));
+            if (dev0 > 0.3) {  // 诊断: 打印起点偏差向量, 看超阈值到底是哪个关节、方向如何
+                cout << "[绘画诊断] 第" << si + 1 << "段起点偏差 max=" << dev0 << " dev=[";
+                for (int j = 0; j < 6; j++) cout << (nom[j] - curQ[j]) << (j < 5 ? "," : "");
+                cout << "]" << endl;
+            }
+            if (dev0 > 2.0) {
+                char msg[256];
+                snprintf(msg, sizeof(msg), "绘画停止: 本笔起点与实际位置偏差 %.2f° 过大", dev0);
+                setLastError(msg);
+                ok = false; failedStroke = si; break;
+            }
+            setCurrentCmd(label);
+            const size_t CHUNK = 100;              // 100ms 时间片
+            const double CORR_ALPHA = 0.005;       // 每样本向期望残差靠近的比例 (时间常数约 200ms)
+            const double CORR_CAP_DEG = 0.75;      // 期望残差每轴限幅, 防纠偏本身变成阶跃激励
+            const long baseCount = g_sample_counter.load();  // 本笔已执行样本数以此为原点
+            size_t enqueued = 0;
+            double corr[6] = {0, 0, 0, 0, 0, 0};    // 连续修正状态: 跨时间片保持, 不重置
+            double corrDes[6] = {0, 0, 0, 0, 0, 0}; // 当前期望残差(每次测量更新)
+            double maxCorrEver = 0.0;
+            double maxOffAxis[6] = {0, 0, 0, 0, 0, 0};  // 诊断: 各轴历史最大未限幅残差, 定位残差主要出在几轴
+            bool chunkOk = true;
+            while (enqueued < totalSamples) {
+                if (g_cancel_seq.load()) { chunkOk = false; break; }
+                if (enqueued > 0) {
+                    // 用单调样本计数器同步: 队列剩余量原子值在刚入队后可能还没被实时线程更新
+                    // (陈旧的0会让等待假突破, 把刚入队的块误判成已执行完), 计数器只在真实消费时递增。
+                    long executed = g_sample_counter.load() - baseCount;
+                    int waited = 0;
+                    while (executed < (long)enqueued - 40 && waited < 10000) {
+                        if (g_cancel_seq.load()) break;
+                        usleep(2000);
+                        waited += 2;
+                        executed = g_sample_counter.load() - baseCount;
+                    }
+                    if (g_cancel_seq.load()) { chunkOk = false; break; }
+                    if (waited >= 10000) {
+                        setLastError("绘画停止: 等待运动队列跟上超时");
+                        chunkOk = false; break;
+                    }
+                    long remSamples = (long)enqueued - executed;
+                    if (remSamples < 0) remSamples = 0;
+                    long execIdx = executed;
+                    if (execIdx < 0) execIdx = 0;
+                    if (execIdx >= (long)enqueued) execIdx = (long)enqueued - 1;
+                    double qa[6];
+                    getSnapshotJoints(qa);
+                    // 快照有发布时序差(≤10ms), 直接按 execIdx 对比会把正常跟随误判成大残差。
+                    // 改为在 execIdx ±250 个样本内找与 qa 最接近的标称样本, 残差只反映
+                    // 路径法向误差(真正会画偏/离纸的那部分), 切向滞后不算弓起。
+                    long winLo = execIdx - 250;
+                    if (winLo < 0) winLo = 0;
+                    long winHi = execIdx + 250;
+                    if (winHi > (long)enqueued - 1) winHi = (long)enqueued - 1;
+                    size_t bestIdx = (size_t)execIdx;
+                    double bestCost = 1e100;
+                    for (long k = winLo; k <= winHi; k++) {
+                        double cost = 0.0;
+                        for (int j = 0; j < 6; j++) {
+                            double d = qa[j] - nom[(size_t)k * 6 + j];
+                            cost += d * d;
+                        }
+                        if (cost < bestCost) { bestCost = cost; bestIdx = (size_t)k; }
+                    }
+                    double maxOff = 0.0;
+                    for (int j = 0; j < 6; j++) {
+                        double desired = qa[j] - nom[bestIdx * 6 + j];
+                        maxOff = max(maxOff, fabs(desired));
+                        maxOffAxis[j] = max(maxOffAxis[j], fabs(desired));
+                        if (desired > CORR_CAP_DEG) desired = CORR_CAP_DEG;
+                        if (desired < -CORR_CAP_DEG) desired = -CORR_CAP_DEG;
+                        corrDes[j] = desired;
+                    }
+                    if (maxOff > maxCorrEver) maxCorrEver = maxOff;
+                    if (maxOff > 0.3) {
+                        cout << "[绘画诊断] enqueued=" << enqueued << " remSamples=" << remSamples
+                             << " execIdx=" << execIdx << " bestIdx=" << bestIdx << " maxOff=" << maxOff
+                             << " qa0=" << qa[0] << " nomExec0=" << nom[(size_t)execIdx * 6]
+                             << " nomBest0=" << nom[bestIdx * 6]
+                             << " des=[";
+                        for (int j = 0; j < 6; j++) cout << corrDes[j] << (j < 5 ? "," : "");
+                        cout << "]" << endl;
+                    }
+                    if (maxOff > 2.0) {
+                        char msg[256];
+                        snprintf(msg, sizeof(msg), "绘画停止: 跟随残差过大 (最大%.2f°), 已停笔", maxOff);
+                        setLastError(msg);
+                        chunkOk = false; break;
+                    }
+                }
+                size_t chunkLen = min(CHUNK, totalSamples - enqueued);
+                deque<double> chunk;
+                for (size_t k = 0; k < chunkLen; k++) {
+                    // 连续一阶低通: corr 跨时间片保持, 每样本只向 corrDes 靠近 CORR_ALPHA,
+                    // 块边界不重置、不衰减到零, 因此命令位置和速度都连续, 不产生阶跃激励。
+                    for (int j = 0; j < 6; j++) {
+                        corr[j] += (corrDes[j] - corr[j]) * CORR_ALPHA;
+                        chunk.push_back(nom[(enqueued + k) * 6 + j] + corr[j]);
+                    }
+                }
+                enqueueTraj(chunk);
+                enqueued += chunkLen;
+            }
+            if (!chunkOk) { ok = false; failedStroke = si; break; }
+            int durMs = (int)totalSamples + 10000;
+            if (!waitQueueDone(durMs)) cout << "[绘画] " << label << " 警告: 超时仍在运动中" << endl;
+            if (g_cancel_seq.load()) { ok = false; failedStroke = si; break; }
+            bool settled = false;
+            for (int w = 0; w < 30 && !settled; w++) {
+                double snap[6];
+                getSnapshotJoints(snap);
+                double dev = 0;
+                for (int j = 0; j < 6; j++) dev = max(dev, fabs(snap[j] - ik.back().q[j]));
+                if (dev < 2.0) settled = true;
+                else usleep(100000);
+            }
+            if (!settled) {
+                setLastError("绘画停止: 机器人未到达本笔终点");
+                ok = false; failedStroke = si; break;
+            }
+            for (int j = 0; j < 6; j++) g_last_end_q[j] = ik.back().q[j];
+            g_last_end_valid = true;
+            cout << "[绘画] " << label << " 跟随修正最大残差 " << maxCorrEver << "° 各轴max=[";
+            for (int j = 0; j < 6; j++) cout << maxOffAxis[j] << (j < 5 ? "," : "");
+            cout << "]" << endl;
+            setCurrentCmd("图片绘画");
+        }
+        if (ok && !nextJoin) {
+            snprintf(label, sizeof(label), "绘画 第%zu/%zu段 完成抬笔", si + 1, strokes.size());
+            if (!movePoseDelta(0.0, 0.0, cmd.lift_m, speed, label)) { ok = false; failedStroke = si; break; }
+            penIsDown = false;
+        }
+    }
+    if (!ok) {
+        if (!g_cancel_seq.load()) {
+            double qq[6], curXyz[3], curRpy[3];
+            getSnapshotJoints(qq);
+            if (calcToolPose(qq, curXyz, curRpy)) {
+                double failSafeZ = downZFor(curXyz[0], curXyz[1]) + cmd.lift_m;
+                if (curXyz[2] < failSafeZ - 0.001)
+                    movePoseDelta(0.0, 0.0, failSafeZ - curXyz[2], 10, "绘画失败: 尝试抬笔");
+            }
+            snprintf(text, sizeof(text), "绘画已停止在第 %zu/%zu 段，未完成全部路径。", failedStroke + 1, strokes.size());
+            setDrawText(text);
+        } else {
+            setDrawText("绘画已取消。");
+            setLastError("绘画已取消");
+        }
+        setCurrentCmd("");
+        return false;
+    }
+    setDrawText("绘画完成: 已画完全部笔画，笔已抬起。");
+    cout << "[绘画] 流程完成" << endl;
+    setCurrentCmd("");
+    return true;
+}
+
 // 规划线程主循环: 按队列顺序逐条执行; 回放途中可被 /stop 取消
 void motion_thread() {
     while (true) {
@@ -1281,6 +1949,12 @@ void motion_thread() {
                 break;
             case MT_VISION_PICK:
                 executeVisionPick(cmd);
+                break;
+            case MT_DRAW_GENERATE:
+                executeDrawGenerate(cmd);
+                break;
+            case MT_DRAW:
+                executeDraw(cmd);
                 break;
             case MT_PLAY: {
                 // 示教回放: 从当前位置直接依次到每个示教点 (点间不回零位)。
@@ -1407,6 +2081,38 @@ static bool jsonGetString(const string& body, const char* key, string& out) {
     out = body.substr(p + 1, q - p - 1);
     return true;
 }
+static bool jsonGetNumberArray(const string& body, const char* key, vector<double>& out) {
+    out.clear();
+    string pat = string("\"") + key + "\"";
+    size_t p = body.find(pat);
+    if (p == string::npos) return false;
+    p = body.find('[', p);
+    if (p == string::npos) return false;
+    int depth = 0;
+    size_t i = p;
+    for (; i < body.size(); i++) {
+        char c = body[i];
+        if (c == '[') depth++;
+        else if (c == ']') {
+            depth--;
+            if (depth == 0) break;
+        } else if (depth == 1 && (c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9'))) {
+            char* end = nullptr;
+            double v = std::strtod(body.c_str() + i, &end);
+            if (end == body.c_str() + i) break;
+            // 只收二维数组内层的一组数: 内层 '[' 之后的数也算, 这里按顺序收全部数字
+            out.push_back(v);
+            i = (size_t)(end - body.c_str()) - 1;
+        } else if (depth == 2 && (c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9'))) {
+            char* end = nullptr;
+            double v = std::strtod(body.c_str() + i, &end);
+            if (end == body.c_str() + i) break;
+            out.push_back(v);
+            i = (size_t)(end - body.c_str()) - 1;
+        }
+    }
+    return !out.empty();
+}
 static string okJson(const string& msg) {
     return string("{\"ok\":true,\"status\":\"") + jsonEscape(msg) + "\"}";
 }
@@ -1418,6 +2124,31 @@ static int parseVisionShape(const string& s) {
     if (s == "rect" || s == "square") return VISION_SHAPE_RECT;
     if (s == "trapezoid" || s == "ladder") return VISION_SHAPE_TRAPEZOID;
     return VISION_SHAPE_ANY;
+}
+static bool base64Decode(const string& input, string& out) {
+    out.clear();
+    int val = 0;
+    int valb = -8;
+    for (size_t i = 0; i < input.size(); i++) {
+        char c = input[i];
+        if (std::isspace((unsigned char)c)) continue;
+        if (c == '=') break;
+        int idx = -1;
+        if (c >= 'A' && c <= 'Z') idx = c - 'A';
+        else if (c >= 'a' && c <= 'z') idx = c - 'a' + 26;
+        else if (c >= '0' && c <= '9') idx = c - '0' + 52;
+        else if (c == '+') idx = 62;
+        else if (c == '/') idx = 63;
+        else return false;
+        val = (val << 6) | idx;
+        valb += 6;
+        if (valb >= 0) {
+            out.push_back(char((val >> valb) & 0xFF));
+            val &= ((1 << valb) - 1);
+            valb -= 8;
+        }
+    }
+    return true;
 }
 
 // ==================== HTTP 服务 ====================
@@ -1436,7 +2167,7 @@ void http_server_thread() {
     svr.Get("/status", [](const httplib::Request&, httplib::Response& res) {
         RobotStatus s;
         { lock_guard<mutex> lock(g_status_mutex); s = g_robot_status; }
-        char json[2048];
+        char json[3072];
         snprintf(json, sizeof(json),
             "{\"joints\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],"
             "\"tool_xyz\":[%.4f,%.4f,%.4f],\"tool_rpy\":[%.4f,%.4f,%.4f],"
@@ -1445,6 +2176,8 @@ void http_server_thread() {
             "\"vision_ready\":%s,\"vision_calibrated\":%s,\"vision_ok\":%s,\"vision_shape\":%d,"
             "\"vision_pu\":%.1f,\"vision_pv\":%.1f,\"vision_dx\":%.4f,\"vision_dy\":%.4f,\"vision_radius\":%.1f,"
             "\"vision_text\":\"%s\","
+            "\"draw_ready\":%s,\"draw_strokes\":%d,\"draw_points\":%d,\"draw_gen_id\":%d,"
+            "\"draw_text\":\"%s\","
             "\"current_cmd\":\"%s\",\"last_error\":\"%s\"}",
             s.joint_angles[0], s.joint_angles[1], s.joint_angles[2],
             s.joint_angles[3], s.joint_angles[4], s.joint_angles[5],
@@ -1457,6 +2190,8 @@ void http_server_thread() {
             s.vision_ok ? "true" : "false", s.vision_shape,
             s.vision_pu, s.vision_pv, s.vision_dx, s.vision_dy, s.vision_radius,
             jsonEscape(s.vision_text).c_str(),
+            s.draw_ready ? "true" : "false", s.draw_strokes, s.draw_points, s.draw_gen_id,
+            jsonEscape(s.draw_text).c_str(),
             jsonEscape(s.current_cmd).c_str(), jsonEscape(s.last_error).c_str());
         res.set_content(json, "application/json");
     });
@@ -1599,6 +2334,182 @@ void http_server_thread() {
         }
         enqueueCmd(c);
         res.set_content(okJson(c.place_index >= 0 ? "视觉抓放命令已下发" : "视觉拾取命令已下发"), "application/json");
+    });
+
+    // POST /draw/generate {"image_base64":"...","filename":"a.png","width_mm":220,"height_mm":160,"center_x_mm":500,"center_y_mm":-200}
+    // HTTP 线程只落盘上传图片并把生成命令推给规划线程; 真正调用 Python 生成器、解析 CSV 都在规划线程做。
+    svr.Post("/draw/generate", [](const httplib::Request& req, httplib::Response& res) {
+        string b64;
+        if (!jsonGetString(req.body, "image_base64", b64) || b64.empty()) {
+            res.set_content(errJson("参数错误: 缺少 image_base64 图片数据"), "application/json"); return;
+        }
+        string decoded;
+        if (!base64Decode(b64, decoded) || decoded.empty()) {
+            res.set_content(errJson("图片数据解码失败，请重新选择图片"), "application/json"); return;
+        }
+        if (decoded.size() > 8 * 1024 * 1024) {
+            res.set_content(errJson("图片过大，请选择 8MB 以内的图片"), "application/json"); return;
+        }
+        MotionCmd c;
+        c.type = MT_DRAW_GENERATE;
+        c.v[0] = 220; c.v[1] = 160; c.v[2] = 0; c.v[3] = 0;
+        jsonGetDouble(req.body, "width_mm", c.v[0]);
+        jsonGetDouble(req.body, "height_mm", c.v[1]);
+        jsonGetDouble(req.body, "center_x_mm", c.v[2]);
+        jsonGetDouble(req.body, "center_y_mm", c.v[3]);
+        if (!std::isfinite(c.v[0]) || !std::isfinite(c.v[1]) || !std::isfinite(c.v[2]) || !std::isfinite(c.v[3]) ||
+            c.v[0] < 50.0 || c.v[0] > 500.0 || c.v[1] < 30.0 || c.v[1] > 500.0 ||
+            fabs(c.v[2]) > 2000.0 || fabs(c.v[3]) > 2000.0) {
+            res.set_content(errJson("参数错误: 绘图区宽须 50~500mm、高须 30~500mm、纸面中心须在 -2000~2000mm"), "application/json"); return;
+        }
+        string filename = "draw_input.png";
+        jsonGetString(req.body, "filename", filename);
+        string ext = ".png";
+        size_t dot = filename.rfind('.');
+        if (dot != string::npos) {
+            string cand = filename.substr(dot);
+            std::transform(cand.begin(), cand.end(), cand.begin(),
+                           [](unsigned char ch) { return std::tolower(ch); });
+            if (cand == ".png" || cand == ".jpg" || cand == ".jpeg" || cand == ".bmp" ||
+                cand == ".webp" || cand == ".ppm" || cand == ".pgm") ext = cand;
+        }
+        c.draw_input = "draw_input" + ext;
+        std::ofstream out(c.draw_input.c_str(), std::ios::binary | std::ios::trunc);
+        if (!out) {
+            res.set_content(errJson("保存上传图片失败，请检查运行目录写权限"), "application/json"); return;
+        }
+        out.write(decoded.data(), (std::streamsize)decoded.size());
+        if (!out) {
+            res.set_content(errJson("保存上传图片失败，请检查运行目录写权限"), "application/json"); return;
+        }
+        enqueueCmd(c);
+        res.set_content(okJson("轨迹生成已开始，完成后请核对预览图和绘画状态"), "application/json");
+    });
+
+    // GET /draw/preview.png 返回最近一次生成的路径叠加预览图
+    svr.Get("/draw/preview.png", [](const httplib::Request&, httplib::Response& res) {
+        std::ifstream in("draw_preview.png", std::ios::binary);
+        if (!in) {
+            res.status = 404;
+            res.set_content(errJson("还没有预览图，请先生成轨迹"), "application/json");
+            return;
+        }
+        string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        res.set_content(content, "image/png");
+    });
+
+    // POST /draw/start {"pen_down_z_mm":288,"lift_mm":15,"speed":30,"press_mm":1.2,"plane_a":..,"plane_b":..,"plane_c":..,"height_points":[[x,y,z],...]}
+    // 平面三参数与高度点可选: 有平面时按 z=a*x+b*y+c 逐点算落笔高度, 高度点>=3 时再做 IDW 残差修正; 最后减 press_mm。
+    svr.Post("/draw/start", [](const httplib::Request& req, httplib::Response& res) {
+        if (!g_draw_ready.load() || g_draw_strokes.load() <= 0) {
+            res.set_content(errJson("还没有可执行的绘画轨迹，请先上传图片并生成轨迹"), "application/json"); return;
+        }
+        MotionCmd c;
+        c.type = MT_DRAW;
+        double penZmm = 0.0;
+        if (!jsonGetDouble(req.body, "pen_down_z_mm", penZmm) || !std::isfinite(penZmm) ||
+            penZmm < -500.0 || penZmm > 2000.0) {
+            res.set_content(errJson("参数错误: 请填写落笔高度 pen_down_z_mm"), "application/json"); return;
+        }
+        double liftMm = 15; jsonGetDouble(req.body, "lift_mm", liftMm);
+        double sp = 30; jsonGetDouble(req.body, "speed", sp);
+        double pressMm = 1.2; jsonGetDouble(req.body, "press_mm", pressMm);
+        if (!std::isfinite(liftMm) || liftMm < 5.0 || liftMm > 50.0) {
+            res.set_content(errJson("参数错误: 抬笔高度须为 5~50mm"), "application/json"); return;
+        }
+        if (!std::isfinite(pressMm) || pressMm < 0.0 || pressMm > 3.0) {
+            res.set_content(errJson("参数错误: 压笔深度须为 0~3mm"), "application/json"); return;
+        }
+        double pa = 0.0, pb = 0.0, pc = 0.0;
+        bool hasPa = jsonGetDouble(req.body, "plane_a", pa);
+        bool hasPb = jsonGetDouble(req.body, "plane_b", pb);
+        bool hasPc = jsonGetDouble(req.body, "plane_c", pc);
+        if (hasPa || hasPb || hasPc) {
+            if (!(hasPa && hasPb && hasPc) || !std::isfinite(pa) || !std::isfinite(pb) || !std::isfinite(pc) ||
+                fabs(pc) > 3.0) {
+                res.set_content(errJson("参数错误: 纸面平面参数无效"), "application/json"); return;
+            }
+            // 地面/桌面近水平: |坡度|>0.01(222mm 上漂移 >2.2mm) 多半是高度点噪声
+            // 或点集聚集拟合污染, 忽略平面改用固定落笔高度, 不因坏平面整单拒绝。
+            if (fabs(pa) <= 0.01 && fabs(pb) <= 0.01) {
+                c.has_plane = true;
+                c.plane_a = pa;
+                c.plane_b = pb;
+                c.plane_c = pc;
+            } else {
+                cout << "[绘画] 纸面平面坡度过大(a=" << pa << ", b=" << pb << "), 已忽略平面改用固定落笔高度" << endl;
+            }
+        }
+        {
+            vector<double> hnums;
+            if (jsonGetNumberArray(req.body, "height_points", hnums)) {
+                if (hnums.size() % 3 != 0 || hnums.size() / 3 > 12) {
+                    res.set_content(errJson("参数错误: height_points 须为三元组数组(最多12点)"), "application/json"); return;
+                }
+                for (size_t i = 0; i + 2 < hnums.size(); i += 3) {
+                    double hx = hnums[i], hy = hnums[i + 1], hz = hnums[i + 2];
+                    if (!std::isfinite(hx) || !std::isfinite(hy) || !std::isfinite(hz) ||
+                        fabs(hx) > 3.0 || fabs(hy) > 3.0 || hz < -0.5 || hz > 2.0) {
+                        res.set_content(errJson("参数错误: height_points 数值超出范围"), "application/json"); return;
+                    }
+                    c.draw_hpts.push_back(DrawHeightPt(hx, hy, hz));
+                }
+            }
+        }
+        c.pen_down_z_m = penZmm / 1000.0;
+        c.lift_m = liftMm / 1000.0;
+        c.press_m = pressMm / 1000.0;
+        c.speed = sp;
+        enqueueCmd(c);
+        res.set_content(okJson("绘画命令已下发，请确认笔尖位置和纸张固定，急停在手边"), "application/json");
+    });
+
+    // POST /draw/testpattern {"center_x_mm":140,"center_y_mm":477} 生成方向测试线(覆盖当前轨迹)
+    // 含横(左右两向)、竖(上下两向)、斜向上、方框、圆; 用来区分“方向性离纸”和“区域性高度”问题。
+    svr.Post("/draw/testpattern", [](const httplib::Request& req, httplib::Response& res) {
+        if (g_motion_busy.load()) {
+            res.set_content(errJson("机器人正在执行命令，请等停稳后再生成测试线"), "application/json"); return;
+        }
+        double cxmm = 140.0, cymm = 477.0;
+        jsonGetDouble(req.body, "center_x_mm", cxmm);
+        jsonGetDouble(req.body, "center_y_mm", cymm);
+        if (!std::isfinite(cxmm) || !std::isfinite(cymm) || fabs(cxmm) > 2000.0 || fabs(cymm) > 2000.0) {
+            res.set_content(errJson("参数错误: 测试线中心须在 -2000~2000mm"), "application/json"); return;
+        }
+        double cx = cxmm / 1000.0, cy = cymm / 1000.0;
+        const double H = 0.040, O = 0.012;
+        vector<DrawStrokePath> strokes;
+        int points = 0;
+        auto addStroke = [&](const vector<pair<double, double> >& pts) {
+            DrawStrokePath sp;
+            sp.join = false;
+            sp.pts = pts;
+            points += (int)pts.size();
+            strokes.push_back(sp);
+        };
+        addStroke({{cx - H, cy}, {cx + H, cy}});                                   // 横: 左->右
+        addStroke({{cx + H, cy + O}, {cx - H, cy + O}});                           // 横: 右->左
+        addStroke({{cx - O, cy - H}, {cx - O, cy + H}});                           // 竖: 下->上(+Y)
+        addStroke({{cx + O, cy + H}, {cx + O, cy - H}});                           // 竖: 上->下(-Y)
+        addStroke({{cx - H, cy - H}, {cx + H, cy + H}});                           // 斜向上(+Y)
+        addStroke({{cx - H, cy - H}, {cx + H, cy - H}, {cx + H, cy + H}, {cx - H, cy + H}, {cx - H, cy - H}});  // 方框
+        {
+            vector<pair<double, double> > circle;
+            for (int i = 0; i <= 24; i++) {
+                double a = 2.0 * M_PI * i / 24.0;
+                circle.push_back(make_pair(cx + H * cos(a), cy + H * sin(a)));
+            }
+            addStroke(circle);                                                     // 圆
+        }
+        { lock_guard<mutex> lk(g_draw_mutex); g_draw_path = strokes; }
+        int gen = g_draw_gen_id.load() + 1;
+        g_draw_gen_id.store(gen);
+        g_draw_strokes.store((int)strokes.size());
+        g_draw_points.store(points);
+        g_draw_ready.store(true);
+        setDrawText("已生成方向测试线: 横线左右两向、竖线上下两向、斜向上、方框和圆。点开始绘画后看哪条线画不到。");
+        cout << "[绘画] 已生成方向测试线: " << strokes.size() << " 笔, " << points << " 点" << endl;
+        res.set_content(okJson("方向测试线已生成，请点开始绘画"), "application/json");
     });
 
     // POST /stop 停止当前运动并清空待执行队列 (示教回放也会被取消)
