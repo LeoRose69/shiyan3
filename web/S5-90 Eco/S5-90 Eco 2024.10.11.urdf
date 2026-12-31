@@ -1,0 +1,401 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- This URDF was automatically created by SolidWorks to URDF Exporter! Originally created by Stephen Brawner (brawner@gmail.com) 
+     Commit Version: 1.6.0-1-g15f4949  Build Version: 1.6.7594.29634
+     For more information, please see http://wiki.ros.org/sw_urdf_exporter -->
+<robot
+  name="S5-90 Eco">
+    <mujoco>
+    <compiler
+    	meshdir="meshes/"
+    	balanceinertia="true"
+    	discardvisual="false" />
+  </mujoco>
+  <link
+    name="base_link">
+    <inertial>
+      <origin
+        xyz="2.04E-03 29.271E-03 0.024E-03"
+        rpy="0 0 0" />
+      <mass
+        value="0.762" />
+      <inertia
+        ixx="1788.697E-06"
+        ixy="30.462E-06"
+        ixz="-0.248E-06"
+        iyy="2907.907E-06"
+        iyz="-1.614E-06"
+        izz="1843.755E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/base_link.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/base_link.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <link
+    name="Link1">
+    <inertial>
+      <origin
+        xyz="0.03999955E-03 18.92978761E-03 -29.84966497E-03"
+        rpy="0 0 0" />
+      <mass
+        value="4.42004946" />
+      <inertia
+        ixx="16750.61852053E-06"
+        ixy="0.00000010E-06"
+        ixz="0.00000105E-06"
+        iyy="16750.61852067E-06"
+        iyz="-0.00000297E-06"
+        izz="0.00150431E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link1.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link1.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="Joint1"
+    type="revolute">
+    <origin
+      xyz="0 0 0.18"
+      rpy="0 0 0" />
+    <parent
+      link="base_link" />
+    <child
+      link="Link1" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-3.490659"
+      upper="3.490659"
+      effort="544.75"
+      velocity="2.617994" />
+  </joint>
+  <link
+    name="Link2">
+    <inertial>
+      <origin
+        xyz="149.26129425E-03 -7.17295338E-03 -20.53295175E-03"
+        rpy="0 0 0" />
+      <mass
+        value="8.74002032" />
+      <inertia
+        ixx="26.27303075E-06"
+        ixy="2018.89086101E-06"
+        ixz="-1740.72601872E-06"
+        iyy="270497.90174478E-06"
+        iyz="12.99238833E-06"
+        izz="270501.76773640E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link2.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link2.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="Joint2"
+    type="revolute">
+    <origin
+      xyz="0 0.182 0"
+      rpy="1.5708 -1.5708 3.1415926" />
+    <parent
+      link="Link1" />
+    <child
+      link="Link2" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-3.490659"
+      upper="3.490659"
+      effort="544.75"
+      velocity="2.617994" />
+  </joint>
+  <link
+    name="Link3">
+    <inertial>
+      <origin
+        xyz="203.89264673E-03 -7.34091912E-03 20.80730274E-03"
+        rpy="0 0 0" />
+      <mass
+        value="4.10748396" />
+      <inertia
+        ixx="5870.75587885E-06"
+        ixy="-3043.27562937E-06"
+        ixz="-2544.61182966E-06"
+        iyy="5096.11422744E-06"
+        iyz="-2888.99333397E-06"
+        izz="6135.64916925E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link3.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link3.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="Joint3"
+    type="revolute">
+    <origin
+      xyz="0.425 0 -0.155"
+      rpy="0 0 0" />
+    <parent
+      link="Link2" />
+    <child
+      link="Link3" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-2.897247"
+      upper="2.897247"
+      effort="267.95"
+      velocity="2.617994" />
+  </joint>
+  <link
+    name="Link4">
+    <inertial>
+      <origin
+        xyz="18.67855174E-03 59.16623168E-03 16.92290783E-03"
+        rpy="0 0 0" />
+      <mass
+        value="1.72587366" />
+      <inertia
+        ixx="5905.24724184E-06"
+        ixy="3280.90781107E-06"
+        ixz="-1092.67131531E-06"
+        iyy="2614.61562372E-06"
+        iyz="1770.32354274E-06"
+        izz="7340.68748956E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link4.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link4.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="Joint4"
+    type="revolute">
+    <origin
+      xyz="0.33 0.00015 0.164"
+      rpy="3.1416 0 1.5708" />
+    <parent
+      link="Link3" />
+    <child
+      link="Link4" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-3.490659"
+      upper="3.490659"
+      effort="86.57"
+      velocity="3.141593" />
+  </joint>
+  <link
+    name="Link5">
+    <inertial>
+      <origin
+        xyz="2.61167507E-03 -49.54185073E-03 -6.25305319E-03"
+        rpy="0 0 0" />
+      <mass
+        value="1.73243914" />
+      <inertia
+        ixx="734.51812384E-06"
+        ixy="1647.60618041E-06"
+        ixz="1336.02764747E-06"
+        iyy="6417.27572400E-06"
+        iyz="-359.33491941E-06"
+        izz="6569.03057266E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link5.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link5.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="Joint5"
+    type="revolute">
+    <origin
+      xyz="0 0.164 0"
+      rpy="1.5708 0 0" />
+    <parent
+      link="Link4" />
+    <child
+      link="Link5" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-3.490659"
+      upper="3.490659"
+      effort="86.57"
+      velocity="3.141593" />
+  </joint>
+  <link
+    name="Link6">
+    <inertial>
+      <origin
+        xyz="2.72296966E-03 11.51982578E-03 22.17822406E-03"
+        rpy="0 0 0" />
+      <mass
+        value="0.40601250" />
+      <inertia
+        ixx="0.00187220E-06"
+        ixy="0.00076766E-06"
+        ixz="0.00021958E-06"
+        iyy="0.00078580E-06"
+        iyz="-0.00036368E-06"
+        izz="0.00217078E-06" />
+    </inertial>
+    <visual>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link6.STL" />
+      </geometry>
+      <material
+        name="">
+        <color
+          rgba="1 1 1 1" />
+      </material>
+    </visual>
+    <collision>
+      <origin
+        xyz="0 0 0"
+        rpy="0 0 0" />
+      <geometry>
+        <mesh
+          filename="package://S5-90 Eco/meshes/Link6.STL" />
+      </geometry>
+    </collision>
+  </link>
+  <joint
+    name="Joint6"
+    type="revolute">
+    <origin
+      xyz="0 -0.107 0"
+      rpy="1.5708 0 0" />
+    <parent
+      link="Link5" />
+    <child
+      link="Link6" />
+    <axis
+      xyz="0 0 1" />
+    <limit
+      lower="-3.490659"
+      upper="3.490659"
+      effort="86.57"
+      velocity="3.141593" />
+  </joint>
+</robot>

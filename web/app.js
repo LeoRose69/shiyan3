@@ -1,649 +1,1126 @@
-// 机器人控制面板前端逻辑 (v0.2: 可动版)
-// 功能: 轮询 /status 显示状态; 发送 上电/回零/停止/MoveJ/MoveL/Jog/示教/IO 指令
+// ESTUN 6轴机械臂示教与运动控制台
+// 参考 demo_presented_by_teacher/Kingtrol_for_Codroid_S5 的布局设计
 
-// ==================== 配置 ====================
-// 后端地址自动跟随页面地址: 本机开 localhost 就用 localhost, 外部开 IP 就用该 IP
 const API_BASE = `${window.location.protocol}//${window.location.host}`;
-const UPDATE_INTERVAL = 100;  // 100ms 轮询一次状态
 
 // ==================== 全局状态 ====================
-let isConnected = false;
-let updateTimer = null;
-let lastStatus = null;        // 最近一次 /status 的数据 (填入当前位姿、示教等要用)
-let lastDrawGenId = 0;        // 最近一次已显示的绘画轨迹代次 (后端每次生成成功递增)
-let drawPlanePts = [];        // 纸面高度点 [[x,y,z]...(米)], 满3个后可做高度图补偿; 会存浏览器本地, 刷新不丢
-let lastDrawPlaneDiag = '';   // 最近一次平面拟合诊断(跨度/坡度/弃用原因), 显示在高度点提示区并打到控制台
-const DRAW_SETTINGS_KEY = 'drawing-settings-v2';
-const DRAW_INPUT_IDS = ['drawWidth', 'drawHeight', 'drawCenterX', 'drawCenterY', 'drawPenZ', 'drawLift', 'drawPress', 'drawSpeed'];
-function saveDrawSettings() {
-    try {
-        const o = {};
-        DRAW_INPUT_IDS.forEach(id => {
-            const el = document.getElementById(id);
-            if (el) o[id] = el.value;
-        });
-        o.heightPoints = drawPlanePts;
-        localStorage.setItem(DRAW_SETTINGS_KEY, JSON.stringify(o));
-    } catch (e) { /* 无痕/隐私模式下存不了也不能让页面崩 */ }
-}
-function loadDrawSettings() {
-    try {
-        const raw = localStorage.getItem(DRAW_SETTINGS_KEY);
-        if (!raw) return;
-        const o = JSON.parse(raw);
-        DRAW_INPUT_IDS.forEach(id => {
-            const el = document.getElementById(id);
-            if (el && o[id] !== undefined && o[id] !== null && o[id] !== '') el.value = o[id];
-        });
-        if (Array.isArray(o.heightPoints)) {
-            drawPlanePts = o.heightPoints
-                .filter(pt => Array.isArray(pt) && pt.length === 3 && pt.every(v => Number.isFinite(Number(v))))
-                .map(pt => pt.map(Number))
-                .slice(-9);
-        }
-    } catch (e) { /* 存档损坏就用页面默认值 */ }
-}
+let liveState = null;
+let initializedInputs = false;
+let jointStep = 5.0;
+let posStep = 10;  // /cartjog 平移用毫米，旋转用度
+let connected = false, lastUpdate = 0;
+const cartKeys = ['x', 'y', 'z', 'rz', 'ry', 'rx'];
+const jointKeys = ['j1','j2','j3','j4','j5','j6'];
+let rotStep = 5.0;
 
-// ==================== DOM 引用 ====================
-const elements = {};
+// Three.js 对象
+let scene, camera, renderer, controls;
+let robotParts = [];
+let gridHelper, axesHelper;
+let showGhost = true, showTrail = true, showAxes = true;
+let ghostRoot, ghostParts = [], trailLine;
+const trailPoints = [];
+const baseHeight = 0.18; // 运动库基坐标原点相对 URDF 底座的高度，米
 
-window.addEventListener('DOMContentLoaded', () => {
-    const $ = (id) => document.getElementById(id);
-    elements.ledPower = $('ledPower');
-    elements.ledMoving = $('ledMoving');
-    elements.ledBusy = $('ledBusy');
-    elements.ledDemo = $('ledDemo');
-    elements.connStatus = $('connStatus');
-    elements.currentCmd = $('currentCmd');
-    elements.lastError = $('lastError');
-    elements.mscOut = $('mscOut');
-    elements.joints = [];
-    for (let i = 0; i < 6; i++) elements.joints[i] = $('joint' + i);
-    elements.toolX = $('toolX'); elements.toolY = $('toolY'); elements.toolZ = $('toolZ');
-    elements.toolYaw = $('toolYaw'); elements.toolPitch = $('toolPitch'); elements.toolRoll = $('toolRoll');
-    elements.visionText = $('visionText');
-    elements.drawText = $('drawText');
-    elements.drawPlaneText = $('drawPlaneText');
-    elements.drawPreview = $('drawPreview');
-
-    // 生成 MoveJ 的 6 个关节输入框 (容器不存在=旧页面缓存混用时跳过, 不能连环报错中断后面的绑定)
-    const ji = $('jointsInputs');
-    elements.jointInputs = [];
-    if (ji) {
-        for (let i = 0; i < 6; i++) {
-            const div = document.createElement('div');
-            div.className = 'field';
-            div.innerHTML = `<label>关节${i + 1} (度)</label><input type="number" step="0.1">`;
-            ji.appendChild(div);
-            elements.jointInputs.push(div.querySelector('input'));
-        }
-    }
-
-    // 生成 Jog 的 6 行按钮
-    const jr = $('jogRows');
-    if (jr) {
-        for (let j = 0; j < 6; j++) {
-            const row = document.createElement('div');
-            row.className = 'jog-row';
-            row.innerHTML =
-                `<span class="jog-name">关节${j + 1}</span>` +
-                `<button class="btn-io btn-small" data-joint="${j + 1}" data-dir="-1">− 负向</button>` +
-                `<button class="btn-io btn-small" data-joint="${j + 1}" data-dir="1">+ 正向</button>`;
-            jr.appendChild(row);
-        }
-        jr.addEventListener('click', onJogClick);
-    }
-
-    // 生成笛卡尔 Jog 的 6 行按钮 (基坐标系 X/Y/Z/Yaw/Pitch/Roll)
-    const cartDefs = [
-        { axis: 'x', name: 'X轴' }, { axis: 'y', name: 'Y轴' }, { axis: 'z', name: 'Z轴' },
-        { axis: 'yaw', name: 'Yaw' }, { axis: 'pitch', name: 'Pitch' }, { axis: 'roll', name: 'Roll' }
-    ];
-    const cjr = $('cartJogRows');
-    if (cjr) {
-        cartDefs.forEach(d => {
-            const row = document.createElement('div');
-            row.className = 'jog-row';
-            row.innerHTML =
-                `<span class="jog-name">${d.name}</span>` +
-                `<button class="btn-io btn-small" data-cart-axis="${d.axis}" data-dir="-1">− 负向</button>` +
-                `<button class="btn-io btn-small" data-cart-axis="${d.axis}" data-dir="1">+ 正向</button>`;
-            cjr.appendChild(row);
-        });
-        cjr.addEventListener('click', onCartJogClick);
-    }
-
-    // IO 按钮 (事件委托)
-    document.querySelectorAll('[data-io]').forEach(btn => {
-        btn.addEventListener('click', () => onIoAction(btn.dataset.io));
-    });
-
-    // 按钮绑定 (安全助手: 元素缺失=旧页面缓存时只警告跳过, 不能因为一个按钮缺失就中断后面全部绑定 —— 这正是旧版混用时蜡烛位/Jog切换同时失效的原因)
-    const on = (id, ev, fn) => {
-        const el = $(id);
-        if (el && typeof fn === 'function') el.addEventListener(ev, fn);
-        else console.warn('绑定跳过: 元素或函数不存在', id, typeof fn);
-    };
-    on('btnPowerOn', 'click', () => sendPower(true));
-    on('btnPowerOff', 'click', () => sendPower(false));
-    on('btnHome', 'click', onHome);
-    on('btnCandle', 'click', onCandle);
-    on('btnStop', 'click', onStop);
-    on('btnMove', 'click', onMove);
-    on('btnFillCurrent', 'click', fillCurrentPose);
-    on('moveMode', 'change', onMoveModeChange);
-    on('jogMode', 'change', onJogModeChange);
-    on('btnTeachRecord', 'click', onTeachRecord);
-    on('btnTeachPlay', 'click', onTeachPlay);
-    on('btnTeachClear', 'click', onTeachClear);
-    on('teachList', 'click', onTeachListClick);
-    on('btnVisionDetect', 'click', onVisionDetect);
-    on('btnVisionCenter', 'click', onVisionCenter);
-    on('btnVisionPick', 'click', onVisionPick);
-    on('btnDrawFillCenter', 'click', fillDrawCenter);
-    on('btnDrawRecordZ', 'click', recordDrawPenZ);
-    on('btnDrawPlanePoint', 'click', recordDrawPlanePoint);
-    on('btnDrawGenerate', 'click', onDrawGenerate);
-    on('btnDrawTest', 'click', onDrawTestPattern);
-    on('btnDrawStart', 'click', onDrawStart);
-    loadDrawSettings();
-    DRAW_INPUT_IDS.forEach(id => {
-        const el = $(id);
-        if (el) el.addEventListener('change', saveDrawSettings);
-    });
-
-    onMoveModeChange();
-    onJogModeChange();
-    updateDrawPlaneText();
-    refreshTeachList();
-    startUpdate();
+// ==================== 页面初始化 ====================
+document.addEventListener('DOMContentLoaded', () => {
+  initDOM();
+  pollStatus();
+  try {
+    init3D();
+  } catch (err) {
+    // 浏览器不支持 WebGL 时，状态栏仍能独立工作。
+    console.error('3D 初始化失败', err);
+    document.getElementById('urdfModelTag').textContent = '3D 初始化失败';
+    document.getElementById('viewerWrap').textContent = typeof THREE === 'undefined'
+      ? '未找到 Three.js，请检查 web/libs 目录。'
+      : '无法启动 3D 画面，请检查浏览器的 WebGL 支持和硬件加速设置。';
+  }
 });
 
-// ==================== 工具: 发 POST JSON 并检查返回 ====================
-async function postJSON(path, bodyObj) {
-    const resp = await fetch(`${API_BASE}${path}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyObj || {})
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
-    return data;
+// ==================== DOM 初始化 ====================
+function initDOM() {
+  // 当前关节读数卡片
+  const cjGrid = document.getElementById('curJointsGrid');
+  let cjHtml = '';
+  for (let i = 1; i <= 6; i++) {
+    cjHtml += `
+      <div class="readout-item">
+        <div class="readout-label"><span>关节 J${i}</span><span>deg</span></div>
+        <div class="readout-val" id="cur_j${i}">--</div>
+        <div class="readout-sub" id="cur_inc${i}">Inc: --</div>
+      </div>`;
+  }
+  cjGrid.innerHTML = cjHtml;
+
+  // 当前笛卡尔读数卡片
+  const ccGrid = document.getElementById('curCartGrid');
+  const cartLabels = [
+    { key: 'x', label: 'X 位置', unit: 'm' },
+    { key: 'y', label: 'Y 位置', unit: 'm' },
+    { key: 'z', label: 'Z 位置', unit: 'm' },
+    { key: 'rz', label: 'Rz (Yaw)', unit: '° 绕Z' },
+    { key: 'ry', label: 'Ry (Pitch)', unit: '° 绕Y' },
+    { key: 'rx', label: 'Rx (Roll)', unit: '° 绕X' }
+  ];
+  let ccHtml = '';
+  for (let i = 0; i < 6; i++) {
+    ccHtml += `
+      <div class="readout-item">
+        <div class="readout-label"><span>${cartLabels[i].label}</span><span>${cartLabels[i].unit}</span></div>
+        <div class="readout-val" id="cur_${cartLabels[i].key}">--</div>
+      </div>`;
+  }
+  ccGrid.innerHTML = ccHtml;
+
+  // 目标关节角输入行
+  const tjRows = document.getElementById('targetJointRows');
+  let tjHtml = '';
+  for (let i = 1; i <= 6; i++) {
+    tjHtml += `
+      <div class="input-row">
+        <div class="axis-name">关节 J${i} <small>°</small></div>
+        <button class="nudge-btn" title="J${i} 负向点动" onclick="jogJoint(${i}, -1)">−</button>
+        <input type="number" id="target_j${i}" value="0" step="0.01" oninput="updateJointDelta(${i})" />
+        <button class="nudge-btn" title="J${i} 正向点动" onclick="jogJoint(${i}, 1)">+</button>
+        <div class="delta-tag" id="delta_j${i}">Δ 0.00°</div>
+      </div>`;
+  }
+  tjRows.innerHTML = tjHtml;
+
+  // 目标笛卡尔位姿输入行
+  const tcRows = document.getElementById('targetCartRows');
+  const cartInputs = [
+    { key: 'x', label: 'X 位置', unit: 'm', step: 0.001 },
+    { key: 'y', label: 'Y 位置', unit: 'm', step: 0.001 },
+    { key: 'z', label: 'Z 位置', unit: 'm', step: 0.001 },
+    { key: 'rz', label: 'Rz (Yaw)', unit: '° 绕Z', step: 0.1 },
+    { key: 'ry', label: 'Ry (Pitch)', unit: '° 绕Y', step: 0.1 },
+    { key: 'rx', label: 'Rx (Roll)', unit: '° 绕X', step: 0.1 }
+  ];
+  let tcHtml = '';
+  for (let i = 0; i < 6; i++) {
+    tcHtml += `
+      <div class="input-row">
+        <div class="axis-name">${cartInputs[i].label} <small>${cartInputs[i].unit}</small></div>
+        <button class="nudge-btn" title="${cartInputs[i].label} 负向点动" onclick="jogCart(${i}, -1)">−</button>
+        <input type="number" id="target_${cartInputs[i].key}" value="0" step="${cartInputs[i].step}" oninput="updateCartDelta('${cartInputs[i].key}')" />
+        <button class="nudge-btn" title="${cartInputs[i].label} 正向点动" onclick="jogCart(${i}, 1)">+</button>
+        <div class="delta-tag" id="delta_${cartInputs[i].key}">Δ 0</div>
+      </div>`;
+  }
+  tcRows.innerHTML = tcHtml;
+
+  tjRows.addEventListener('input', updateGhost);
+  initializedInputs = true;
 }
-function numVal(id, def) {
-    const v = parseFloat(document.getElementById(id).value);
-    return isNaN(v) ? def : v;
+
+// ==================== 3D 可视化 ====================
+function init3D() {
+  const canvas = document.getElementById('robotCanvas');
+
+  // 场景
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a0e16);
+
+  // 相机
+  camera = new THREE.PerspectiveCamera(50, 1, 0.01, 100);
+
+  // 渲染器
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  onWindowResize();
+
+  // 轨道控制
+  if (typeof THREE.OrbitControls !== 'undefined') {
+    controls = new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.05;
+  }
+  setCamPreset('iso');
+
+  // 灯光
+  const ambientLight = new THREE.HemisphereLight(0xf5f8ff, 0x8796b0, 0.52);
+  scene.add(ambientLight);
+  const directionalLight = new THREE.DirectionalLight(0xffffff, 0.62);
+  directionalLight.position.set(6, 8, 3);
+  scene.add(directionalLight);
+  const directionalLight2 = new THREE.DirectionalLight(0xcadfff, 0.46);
+  directionalLight2.position.set(-6, 4, -4);
+  scene.add(directionalLight2);
+
+  // 网格地面
+  gridHelper = new THREE.GridHelper(4, 20, 0x334155, 0x1e293b);
+  gridHelper.position.y = 0;
+  scene.add(gridHelper);
+
+  // 坐标轴
+  axesHelper = new THREE.AxesHelper(0.5);
+  axesHelper.rotation.x = -Math.PI / 2;  // 与 URDF 基坐标系一起转到 Y 朝上的场景
+  axesHelper.position.y = 0.01;
+  scene.add(axesHelper);
+
+  // 加载真实 URDF 模型
+  loadURDFModel();
+
+  // 栏宽或高度改变时也要同步相机和绘图缓冲区
+  if (window.ResizeObserver) new ResizeObserver(onWindowResize).observe(canvas);
+  else window.addEventListener('resize', onWindowResize);
+
+  // 动画循环
+  animate();
 }
-function showResult(data) {
-    if (data && data.status) console.log(data.status);
+
+function createRobotModel() {
+  // 改进的机器人模型：白色/浅灰色圆柱体，类似 demo 风格
+  const whiteMat = new THREE.MeshPhongMaterial({
+    color: 0xe2e8f0,
+    specular: 0x666666,
+    shininess: 30
+  });
+  const grayMat = new THREE.MeshPhongMaterial({
+    color: 0x94a3b8,
+    specular: 0x444444,
+    shininess: 20
+  });
+
+  // 基座（固定）
+  const baseGeo = new THREE.CylinderGeometry(0.12, 0.15, 0.08, 32);
+  const base = new THREE.Mesh(baseGeo, whiteMat);
+  base.position.y = 0.04;
+  scene.add(base);
+
+  // 关节1（绕Y轴旋转，基座旋转）
+  const j1Group = new THREE.Group();
+  j1Group.position.y = 0.08;
+  scene.add(j1Group);
+
+  // 立柱（J1到J2）
+  const link1Geo = new THREE.CylinderGeometry(0.07, 0.07, 0.4, 16);
+  const link1 = new THREE.Mesh(link1Geo, whiteMat);
+  link1.position.y = 0.2;
+  j1Group.add(link1);
+
+  // 关节2（绕Z轴旋转，大臂俯仰）
+  const j2Group = new THREE.Group();
+  j2Group.position.set(0, 0.4, 0);
+  j1Group.add(j2Group);
+
+  // 大臂连杆
+  const link2Geo = new THREE.CylinderGeometry(0.05, 0.05, 0.5, 16);
+  const link2 = new THREE.Mesh(link2Geo, grayMat);
+  link2.rotation.z = Math.PI / 2;
+  link2.position.x = 0.25;
+  j2Group.add(link2);
+
+  // 关节3（绕Z轴旋转，小臂俯仰）
+  const j3Group = new THREE.Group();
+  j3Group.position.set(0.5, 0, 0);
+  j2Group.add(j3Group);
+
+  // 小臂连杆
+  const link3Geo = new THREE.CylinderGeometry(0.04, 0.04, 0.4, 16);
+  const link3 = new THREE.Mesh(link3Geo, whiteMat);
+  link3.rotation.z = Math.PI / 2;
+  link3.position.x = 0.2;
+  j3Group.add(link3);
+
+  // 关节4（绕X轴旋转，腕部旋转）
+  const j4Group = new THREE.Group();
+  j4Group.position.set(0.4, 0, 0);
+  j3Group.add(j4Group);
+
+  // 腕部1
+  const link4Geo = new THREE.CylinderGeometry(0.03, 0.03, 0.15, 12);
+  const link4 = new THREE.Mesh(link4Geo, grayMat);
+  link4.rotation.z = Math.PI / 2;
+  link4.position.x = 0.075;
+  j4Group.add(link4);
+
+  // 关节5（绕Z轴旋转，腕部俯仰）
+  const j5Group = new THREE.Group();
+  j5Group.position.set(0.15, 0, 0);
+  j4Group.add(j5Group);
+
+  // 腕部2
+  const link5Geo = new THREE.CylinderGeometry(0.025, 0.025, 0.08, 12);
+  const link5 = new THREE.Mesh(link5Geo, whiteMat);
+  link5.rotation.z = Math.PI / 2;
+  link5.position.x = 0.04;
+  j5Group.add(link5);
+
+  // 关节6（绕X轴旋转，法兰旋转）
+  const j6Group = new THREE.Group();
+  j6Group.position.set(0.08, 0, 0);
+  j5Group.add(j6Group);
+
+  // 末端法兰
+  const endGeo = new THREE.CylinderGeometry(0.03, 0.025, 0.04, 16);
+  const endEffector = new THREE.Mesh(endGeo, grayMat);
+  endEffector.rotation.z = Math.PI / 2;
+  endEffector.position.x = 0.02;
+  j6Group.add(endEffector);
+
+  // TCP 指示点
+  const tcpGeo = new THREE.SphereGeometry(0.015, 16, 16);
+  const tcpMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+  const tcpPoint = new THREE.Mesh(tcpGeo, tcpMat);
+  tcpPoint.position.x = 0.05;
+  j6Group.add(tcpPoint);
+
+  // 保存各关节组以便更新
+  robotParts = [j1Group, j2Group, j3Group, j4Group, j5Group, j6Group];
 }
-async function safePost(path, bodyObj, okMsg) {
-    try {
-        const data = await postJSON(path, bodyObj);
-        console.log(okMsg || data.status);
-        return data;
-    } catch (e) {
-        alert('指令被拒绝/失败: ' + e.message);
-        console.error(path, e);
-        return null;
+
+async function loadURDFModel() {
+  document.getElementById('urdfModelTag').textContent = '正在加载 URDF 模型...';
+
+  try {
+    // 检查 STLLoader 是否可用
+    if (typeof THREE.STLLoader === 'undefined') {
+      throw new Error('STLLoader 未加载');
     }
+
+    // 1. 读取 URDF 文件
+    const urdfPath = 'S5-90 Eco/S5-90 Eco 2024.10.11.urdf';
+    console.log('尝试加载 URDF:', urdfPath);
+    const urdfRes = await fetch(urdfPath);
+    if (!urdfRes.ok) {
+      throw new Error(`URDF 文件读取失败: ${urdfRes.status} ${urdfRes.statusText}`);
+    }
+    const urdfText = await urdfRes.text();
+    console.log('URDF 文件读取成功，长度:', urdfText.length);
+
+    // 2. 解析 XML
+    const parser = new DOMParser();
+    const xmlDoc = parser.parseFromString(urdfText, 'text/xml');
+
+    // 检查解析错误
+    if (xmlDoc.querySelector('parsererror')) {
+      throw new Error('URDF XML 解析失败');
+    }
+
+    // 3. 提取 links
+    const links = {};
+    const linkElements = xmlDoc.querySelectorAll('link');
+    linkElements.forEach(linkEl => {
+      const name = linkEl.getAttribute('name');
+      const visualEl = linkEl.querySelector('visual geometry mesh');
+      if (visualEl) {
+        const filename = visualEl.getAttribute('filename');
+        const meshPath = filename.replace('package://', '');
+        links[name] = { meshPath, name };
+      }
+    });
+
+    // 4. 提取 joints
+    const joints = [];
+    const jointElements = xmlDoc.querySelectorAll('joint');
+    jointElements.forEach(jointEl => {
+      const name = jointEl.getAttribute('name');
+      const type = jointEl.getAttribute('type');
+      if (type !== 'revolute' && type !== 'continuous') return;
+
+      const parent = jointEl.querySelector('parent').getAttribute('link');
+      const child = jointEl.querySelector('child').getAttribute('link');
+      const originEl = jointEl.querySelector('origin');
+      const axisEl = jointEl.querySelector('axis');
+
+      const origin = {
+        xyz: originEl ? originEl.getAttribute('xyz').split(' ').map(Number) : [0, 0, 0],
+        rpy: originEl ? originEl.getAttribute('rpy').split(' ').map(Number) : [0, 0, 0]
+      };
+      const axis = axisEl ? axisEl.getAttribute('xyz').split(' ').map(Number) : [0, 0, 1];
+
+      joints.push({ name, type, parent, child, origin, axis });
+    });
+
+    console.log('提取到的 links:', Object.keys(links));
+    console.log('提取到的 joints:', joints.map(j => j.name));
+    document.getElementById('urdfModelTag').textContent = `正在加载 ${Object.keys(links).length} 个 STL 文件...`;
+
+    // 5. 加载所有 STL 文件
+    const stlLoader = new THREE.STLLoader();
+    const loadPromises = Object.entries(links).map(([name, info]) => {
+      return new Promise((resolve, reject) => {
+        console.log(`开始加载 STL: ${name} -> ${info.meshPath}`);
+        stlLoader.load(
+          info.meshPath,
+          (geometry) => {
+            info.geometry = geometry;
+            console.log(`✓ 已加载: ${name}`);
+            resolve();
+          },
+          undefined,
+          (error) => {
+            console.error(`✗ STL 加载失败: ${name} (路径: ${info.meshPath})`, error);
+            reject(new Error(`无法读取 ${info.meshPath}`));
+          }
+        );
+      });
+    });
+
+    await Promise.all(loadPromises);
+
+    // 6. 参考老师的配色，用深灰区分底座、腕部和法兰。
+    const whiteMat = new THREE.MeshPhongMaterial({
+      color: 0xe1e7ef,
+      specular: 0x303642,
+      shininess: 28
+    });
+    const grayMat = whiteMat.clone();
+    grayMat.color.setHex(0x617088);
+
+    // 7. 这套 S5 的 STL 和 URDF 均以米为单位，visual 原点均为零。
+    // 保留 STL 的装配坐标，单独居中或缩放零件会让它们与关节错位。
+    const linkGroups = {};
+    for (const [name, info] of Object.entries(links)) {
+      linkGroups[name] = new THREE.Group();
+      linkGroups[name].userData.linkName = name;
+      const material = ['base_link', 'Link4', 'Link6'].includes(name) ? grayMat : whiteMat;
+      linkGroups[name].add(new THREE.Mesh(info.geometry, material));
+    }
+
+    // 8. 根据 joint 建立父子关系。与老师 webui.cpp 一致，J4/J5 仅在显示时反向。
+    const jointGroups = [];
+    for (const joint of joints) {
+      const parentGroup = linkGroups[joint.parent];
+      const childGroup = linkGroups[joint.child];
+
+      if (parentGroup && childGroup) {
+        // 外层：jointGroup（固定的 position 和 origin.rpy）
+        const jointGroup = new THREE.Group();
+        jointGroup.position.set(...joint.origin.xyz);
+
+        if (joint.origin.rpy[0] !== 0 || joint.origin.rpy[1] !== 0 || joint.origin.rpy[2] !== 0) {
+          jointGroup.rotation.set(joint.origin.rpy[0], joint.origin.rpy[1], joint.origin.rpy[2], 'ZYX');
+        }
+
+        // 内层：rotationGroup（关节角度旋转）
+        const rotationGroup = new THREE.Group();
+        rotationGroup.userData = {
+          axis: new THREE.Vector3(...joint.axis).normalize(),
+          sign: joint.name === 'Joint4' || joint.name === 'Joint5' ? -1 : 1,
+          name: joint.name,
+          type: joint.type
+        };
+
+        // 将子链接添加到旋转组
+        rotationGroup.add(childGroup);
+
+        // 将旋转组添加到关节组
+        jointGroup.add(rotationGroup);
+
+        // 将关节组添加到父链接
+        parentGroup.add(jointGroup);
+
+        // 保存旋转组（用于后续更新关节角度）
+        jointGroups.push(rotationGroup);
+      }
+    }
+
+    if (!linkGroups.base_link || jointGroups.length !== 6) {
+      throw new Error('S5 模型缺少底座或关节');
+    }
+    // URDF 的 Z 轴向上，Three.js 地面法向是 +Y。只转整个模型一次。
+    linkGroups.base_link.rotation.x = -Math.PI / 2;
+    scene.add(linkGroups.base_link);
+    robotParts = jointGroups;
+    initPreview(linkGroups.base_link);
+    if (liveState) updateRobotPose(liveState.joints);
+
+    document.getElementById('urdfModelTag').textContent = `${Object.keys(links).length} 个部件 · ${jointGroups.length} 关节`;
+    console.log('✓ URDF 模型加载完成！');
+    console.log(`  - 关节数量: ${jointGroups.length}`);
+    console.log(`  - robotParts.length: ${robotParts.length}`);
+    console.log(`  - 场景对象数: ${scene.children.length}`);
+
+  } catch (err) {
+    console.error('✗ URDF 加载失败:', err);
+    console.error('  错误类型:', err.name);
+    console.error('  错误消息:', err.message);
+    console.error('  正在使用简化模型作为fallback...');
+    document.getElementById('urdfModelTag').textContent = `${err.message}，显示简化模型`;
+    createRobotModel();
+    console.log('✓ 简化模型已创建，robotParts.length:', robotParts.length);
+  }
+}
+
+function initPreview(root) {
+  // 共用 STL 几何体，复制关节树和材质。clone 后轴向量须从原树读取。
+  ghostRoot = root.clone(true);
+  const blue = new THREE.MeshPhongMaterial({
+    color: 0x38bdf8, transparent: true, opacity: 0.32, depthWrite: false
+  });
+  ghostRoot.traverse(part => {
+    if (part.isMesh) part.material = blue;
+    if (part.userData.axis) ghostParts.push(part);
+  });
+  scene.add(ghostRoot);
+  trailLine = new THREE.Line(new THREE.BufferGeometry(),
+    new THREE.LineBasicMaterial({ color: 0x10e7a0, depthTest: false, transparent: true }));
+  trailLine.renderOrder = 2;
+  trailLine.visible = false;
+  scene.add(trailLine);
+  updateGhost();
+}
+
+function setJointRotations(parts, joints) {
+  parts.forEach((part, i) => {
+    const { axis, sign } = robotParts[i].userData;
+    part.quaternion.setFromAxisAngle(axis, sign * joints[i] * Math.PI / 180);
+  });
+}
+
+function updateGhost() {
+  if (!ghostRoot) return;
+  const target = readTarget(jointKeys);
+  const current = liveState ? liveState.joints : [0,0,0,0,0,0];
+  ghostRoot.visible = !!(showGhost && target && target.some((v,i) => Math.abs(v - current[i]) > 0.01));
+  if (ghostRoot.visible) setJointRotations(ghostParts, target);
+}
+
+function recordTrail(xyz) {
+  if (!trailLine || !Array.isArray(xyz) || xyz.length !== 3 || !xyz.every(Number.isFinite)) return;
+  const p = new THREE.Vector3(xyz[0], xyz[2] + baseHeight, -xyz[1]);
+  const last = trailPoints[trailPoints.length - 1];
+  if (last && last.distanceTo(p) < 0.0002) return;
+  trailPoints.push(p);
+  if (trailPoints.length > 800) trailPoints.shift();
+  trailLine.geometry.dispose();
+  trailLine.geometry = new THREE.BufferGeometry().setFromPoints(trailPoints);
+  trailLine.visible = showTrail && trailPoints.length > 1;
+}
+
+function updateRobotPose(joints) {
+  if (!robotParts.length || !Array.isArray(joints) || joints.length !== 6 || !joints.every(Number.isFinite)) return;
+
+  // 检查是否是 URDF 模型（有 userData.axis）
+  const isURDF = robotParts[0] && robotParts[0].userData && robotParts[0].userData.axis;
+
+  if (isURDF) {
+    setJointRotations(robotParts, joints);
+    updateGhost();
+  } else {
+    // 简化模型：直接设置旋转
+    if (robotParts.length === 6) {
+      robotParts[0].rotation.y = joints[0] * Math.PI / 180;  // J1 绕 Y
+      robotParts[1].rotation.z = joints[1] * Math.PI / 180;  // J2 绕 Z
+      robotParts[2].rotation.z = joints[2] * Math.PI / 180;  // J3 绕 Z
+      robotParts[3].rotation.x = joints[3] * Math.PI / 180;  // J4 绕 X
+      robotParts[4].rotation.z = joints[4] * Math.PI / 180;  // J5 绕 Z
+      robotParts[5].rotation.x = joints[5] * Math.PI / 180;  // J6 绕 X
+    }
+  }
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (controls) controls.update();
+  renderer.render(scene, camera);
+}
+
+function onWindowResize() {
+  const canvas = document.getElementById('robotCanvas');
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  camera.aspect = width / height;
+  camera.zoom = Math.min(1, camera.aspect / 0.82);
+  camera.updateProjectionMatrix();
+  renderer.setSize(width, height, false);  // CSS 决定显示尺寸，避免锁死为首次加载时的宽高
+}
+
+function setCamPreset(preset) {
+  switch(preset) {
+    case 'iso':
+      camera.position.set(1.25, 1.22, 1.35);
+      break;
+    case 'drawing':
+      camera.position.set(0, 0.55, 1.95);
+      break;
+    case 'side':
+      camera.position.set(1.95, 0.55, 0);
+      break;
+    case 'top':
+      camera.position.set(0, 2.5, 0);
+      break;
+  }
+  camera.lookAt(0, 0.55, 0);
+  if (controls) {
+    controls.target.set(0, 0.55, 0);
+    controls.update();
+  }
+}
+
+function toggleViewerOpt(opt, btn) {
+  switch(opt) {
+    case 'ghost':
+      showGhost = !showGhost;
+      updateGhost();
+      break;
+    case 'trail':
+      showTrail = !showTrail;
+      if (trailLine) trailLine.visible = showTrail && trailPoints.length > 1;
+      break;
+    case 'axes':
+      showAxes = !showAxes;
+      if (axesHelper) axesHelper.visible = showAxes;
+      break;
+  }
+  btn.classList.toggle('active');
+}
+
+function clearTcpTrail() {
+  trailPoints.length = 0;
+  if (trailLine) {
+    trailLine.visible = false;
+    trailLine.geometry.dispose();
+    trailLine.geometry = new THREE.BufferGeometry();
+  }
 }
 
 // ==================== 状态轮询 ====================
-async function fetchStatus() {
-    try {
-        const resp = await fetch(`${API_BASE}/status`);
-        if (!resp.ok) throw new Error('HTTP ' + resp.status);
-        const data = await resp.json();
-        lastStatus = data;
-        if (!isConnected) { isConnected = true; updateConnectionStatus(true); }
-        updateUI(data);
-    } catch (e) {
-        if (isConnected) { isConnected = false; updateConnectionStatus(false); }
-        console.error('获取状态失败:', e);
+async function pollStatus(once = false) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2000);
+  try {
+    const res = await fetch(`${API_BASE}/status`, {signal: controller.signal, cache: 'no-store'});
+    // Live Server 只提供静态文件。首次请求就没有接口时，保留全零模型，避免每秒刷 10 个 404。
+    if (res.status === 404 && !liveState) {
+      updateConnectionStatus(false, '静态预览 · 未连接后端');
+      return;
     }
+    if (!res.ok) throw new Error('网络错误');
+    const data = await res.json();
+    if (!validVector(data.joints,6) || !validVector(data.tool_xyz,3) || !validVector(data.tool_rpy,3))
+      throw new Error('状态数据不完整');
+    if (!connected || liveState.demo !== data.demo) clearTcpTrail();
+    lastUpdate = Date.now();
+    liveState = data;
+    updateStatus(data);
+    updateRobotPose(data.joints);
+    recordTrail(data.tool_xyz);
+    if (once) return true;
+  } catch (err) {
+    updateConnectionStatus(false, err.message);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!once) setTimeout(pollStatus, 100);
 }
 
-function setLed(el, on) {
-    if (!el) return;
-    el.classList.toggle('on', !!on);
-    el.classList.toggle('off', !on);
+function showBus(data) {
+  const bus = data && !data.demo && data.ethercat;
+  const strip = document.getElementById('slaveStrip');
+  const dot = document.getElementById('ecDot');
+  const label = document.getElementById('ecText');
+  if (!bus || !Number.isInteger(bus.online_mask) || !Number.isInteger(bus.op_mask)) {
+    dot.className = 'dot';
+    label.textContent = data?.demo ? '从站 · 演示' : '从站 · 未知';
+    strip.textContent = data?.demo ? '无硬件数据' : '暂无数据';
+    return;
+  }
+  const names = ['MSC', 'J1', 'J2', 'J3', 'J4', 'J5', 'J6', '夹爪'];
+  let op = 0;
+  strip.replaceChildren();
+  names.forEach((name,i) => {
+    const online = bus.link_up && (bus.online_mask & (1 << i));
+    const ready = online && (bus.op_mask & (1 << i));
+    if (ready) op++;
+    const item = document.createElement('span');
+    item.textContent = name + (ready ? ' OP' : online ? ' 非OP' : ' 离线');
+    item.style.color = ready ? '#34d399' : online ? '#fbbf24' : '#fca5a5';
+    strip.appendChild(item);
+  });
+  dot.className = !bus.link_up ? 'dot err' : op === bus.expected && bus.responding === bus.expected ? 'dot ok' : 'dot warn';
+  label.textContent = bus.link_up ? `应答 ${bus.responding}/${bus.expected} · OP ${op}` : 'EtherCAT 断链';
 }
 
-function updateUI(data) {
-    if (!elements.ledPower) return;  // 旧页面混用时元素可能缺失, 直接跳过本帧渲染而不是报错刷屏
-    setLed(elements.ledPower, data.powered);
-    setLed(elements.ledMoving, data.moving);
-    setLed(elements.ledBusy, data.busy);
-    setLed(elements.ledDemo, data.demo);
-    if (data.demo) elements.ledDemo.classList.add('on');
+function updateStatus(data) {
+  // 连接状态
+  updateConnectionStatus(true, data.demo ? '已连接 · 演示' : '已连接 · 真机');
+  showBus(data);
+  const notice = document.getElementById('motionNotice');
+  notice.textContent = data.last_error || data.current_cmd || '';
+  notice.hidden = !notice.textContent;
 
-    const joints = data.joints || [];
-    for (let i = 0; i < 6; i++) {
-        if (elements.joints[i] && joints[i] !== undefined)
-            elements.joints[i].textContent = Number(joints[i]).toFixed(3);
+  // 使能状态
+  const pwrDot = document.getElementById('pwrDot');
+  const pwrText = document.getElementById('pwrText');
+  if (data.powered) {
+    pwrDot.className = 'dot ok';
+    pwrText.textContent = '使能: 已上电';
+  } else {
+    pwrDot.className = 'dot';
+    pwrText.textContent = '使能: 未上电';
+  }
+
+  // 运动状态
+  const motDot = document.getElementById('motDot');
+  const motText = document.getElementById('motText');
+  if (data.moving || data.busy) {
+    motDot.className = 'dot warn';
+    motText.textContent = '状态: 运动中';
+  } else if (data.powered) {
+    motDot.className = 'dot ok';
+    motText.textContent = '状态: 就绪';
+  } else {
+    motDot.className = 'dot';
+    motText.textContent = '状态: 待机';
+  }
+
+  // 当前关节角
+  for (let i = 1; i <= 6; i++) {
+    const el = document.getElementById(`cur_j${i}`);
+    if (el) el.textContent = data.joints[i - 1].toFixed(2) + '°';
+    const incEl = document.getElementById(`cur_inc${i}`);
+    if (incEl) incEl.textContent = 'Inc: ' + (data.actual_inc?.[i - 1] ?? '--');
+  }
+
+  // 当前笛卡尔位姿
+  document.getElementById('cur_x').textContent = data.tool_xyz[0].toFixed(6);
+  document.getElementById('cur_y').textContent = data.tool_xyz[1].toFixed(6);
+  document.getElementById('cur_z').textContent = data.tool_xyz[2].toFixed(6);
+  document.getElementById('cur_rz').textContent = (data.tool_rpy[0] * 180 / Math.PI).toFixed(4) + '°';
+  document.getElementById('cur_ry').textContent = (data.tool_rpy[1] * 180 / Math.PI).toFixed(4) + '°';
+  document.getElementById('cur_rx').textContent = (data.tool_rpy[2] * 180 / Math.PI).toFixed(4) + '°';
+
+  // IO 状态
+  const ioOut = document.getElementById('ioOutput');
+  if (ioOut) ioOut.textContent = `0x${data.msc_out.toString(16).padStart(2,'0').toUpperCase()}`;
+
+  // 示教点数
+  const teachCnt = document.getElementById('teachCount');
+  if (teachCnt) teachCnt.textContent = data.teach_count || 0;
+
+  // 相机状态
+  if (data.vision_ok !== undefined) {
+    const vStatus = document.getElementById('visionStatus');
+    const vResult = document.getElementById('visionResult');
+    if (vStatus) vStatus.textContent = data.vision_ok ? '识别成功' : '未识别';
+    if (vResult) vResult.textContent = data.vision_shape || '--';
+  }
+
+  // 绘画状态
+  if (data.draw_ready !== undefined) {
+    const dStatus = document.getElementById('drawStatus');
+    const dStrokes = document.getElementById('drawStrokes');
+    const dPoints = document.getElementById('drawPoints');
+    if (dStatus) dStatus.textContent = data.draw_text || '就绪';
+    if (dStrokes) dStrokes.textContent = data.draw_strokes || '--';
+    if (dPoints) dPoints.textContent = data.draw_points || '--';
+  }
+
+  // 更新所有增量显示
+  if (initializedInputs) {
+    for (let i = 1; i <= 6; i++) {
+      updateJointDelta(i);
     }
-    const xyz = data.tool_xyz || [];
-    if (xyz[0] !== undefined) elements.toolX.textContent = Number(xyz[0]).toFixed(4);
-    if (xyz[1] !== undefined) elements.toolY.textContent = Number(xyz[1]).toFixed(4);
-    if (xyz[2] !== undefined) elements.toolZ.textContent = Number(xyz[2]).toFixed(4);
-    // tool_rpy 顺序为 [yaw(Z), pitch(Y), roll(X)] 弧度, 页面显示度
-    const rpy = data.tool_rpy || [];
-    const rad2deg = 180 / Math.PI;
-    if (rpy[0] !== undefined && elements.toolYaw) elements.toolYaw.textContent = (Number(rpy[0]) * rad2deg).toFixed(1);
-    if (rpy[1] !== undefined && elements.toolPitch) elements.toolPitch.textContent = (Number(rpy[1]) * rad2deg).toFixed(1);
-    if (rpy[2] !== undefined && elements.toolRoll) elements.toolRoll.textContent = (Number(rpy[2]) * rad2deg).toFixed(1);
-    if (elements.visionText) {
-        if (data.vision_text) elements.visionText.textContent = data.vision_text;
-        else if (!data.vision_ready) elements.visionText.textContent = '相机未就绪。演示模式会自动使用假检测；真机请检查 MVS/OpenCV 编译与相机连接。';
-        else if (!data.vision_calibrated) elements.visionText.textContent = '相机已就绪但未标定：只能识别像素，不能自动对中。';
-        else elements.visionText.textContent = '相机已就绪，尚未识别。先把机器人移到固定拍照位，再点“仅识别”。';
+    ['x', 'y', 'z', 'rz', 'ry', 'rx'].forEach(key => updateCartDelta(key));
+  }
+}
+
+function updateConnectionStatus(ok, msg) {
+  connected = ok;
+  const dot = document.getElementById('connDot');
+  const text = document.getElementById('connText');
+  const source = document.getElementById('poseSource');
+  if (source && liveState) {
+    source.textContent = connected ? (liveState.demo ? '演示姿态' : '实时关节姿态') : '连接中断，保留上次姿态';
+  }
+  if (connected) {
+    dot.className = 'dot ok';
+    text.textContent = msg;
+  } else {
+    dot.className = 'dot err';
+    text.textContent = msg;
+    showBus(null);
+    document.getElementById('pwrDot').className = document.getElementById('motDot').className = 'dot';
+    document.getElementById('pwrText').textContent = '使能: 未知';
+    document.getElementById('motText').textContent = '状态: 未知';
+    document.getElementById('motionNotice').hidden = true;
+  }
+}
+
+// ==================== 增量显示 ====================
+function updateJointDelta(i) {
+  const input = document.getElementById(`target_j${i}`);
+  const delta = document.getElementById(`delta_j${i}`);
+  if (!input || !delta || !liveState) return;
+
+  const val = parseFloat(input.value) || 0;
+  const cur = liveState.joints[i - 1];
+  const diff = val - cur;
+  delta.textContent = `Δ ${diff.toFixed(2)}°`;
+  delta.className = Math.abs(diff) > 0.01 ? 'delta-tag changed' : 'delta-tag';
+}
+
+function updateCartDelta(key) {
+  const input = document.getElementById(`target_${key}`);
+  const delta = document.getElementById(`delta_${key}`);
+  if (!input || !delta || !liveState) return;
+
+  const val = parseFloat(input.value) || 0;
+  let cur, unit;
+  if (key === 'x') {
+    cur = liveState.tool_xyz[0];
+    unit = 'm';
+  } else if (key === 'y') {
+    cur = liveState.tool_xyz[1];
+    unit = 'm';
+  } else if (key === 'z') {
+    cur = liveState.tool_xyz[2];
+    unit = 'm';
+  } else if (key === 'rz') {
+    cur = liveState.tool_rpy[0] * 180 / Math.PI;
+    unit = '°';
+  } else if (key === 'ry') {
+    cur = liveState.tool_rpy[1] * 180 / Math.PI;
+    unit = '°';
+  } else if (key === 'rx') {
+    cur = liveState.tool_rpy[2] * 180 / Math.PI;
+    unit = '°';
+  }
+  const diff = val - cur;
+  delta.textContent = `Δ ${diff.toFixed(unit === 'm' ? 6 : 4)}${unit}`;
+  delta.className = Math.abs(diff) > (unit === 'm' ? 0.0001 : 0.01) ? 'delta-tag changed' : 'delta-tag';
+}
+
+// ==================== 标签页切换 ====================
+function switchPanelTab(index) {
+  const tabs = document.querySelectorAll('.panel-tab');
+  const panes = document.querySelectorAll('.tab-pane');
+
+  tabs.forEach((tab, i) => {
+    tab.classList.toggle('active', i === index);
+  });
+
+  panes.forEach((pane, i) => {
+    pane.classList.toggle('active', i === index);
+  });
+}
+
+// ==================== 步长选择 ====================
+function setJointStep(step, btn) {
+  jointStep = step;
+  document.querySelectorAll('#panelTab0 .step-bar .step-chip').forEach((chip, idx) => {
+    if (idx < 4) {  // 只处理关节步长按钮
+      chip.classList.toggle('active', chip === btn);
     }
-    if (elements.drawText) {
-        if (data.draw_text) elements.drawText.textContent = data.draw_text;
-        else if (data.draw_ready) elements.drawText.textContent = '绘画轨迹已生成，请核对预览图、纸面中心和落笔高度。';
-        else elements.drawText.textContent = '尚未生成轨迹。先把笔装好、纸固定在桌面，并把机器人移到纸面上方；第1次请先悬空试运行完整路径。';
+  });
+}
+
+function setPosStep(step, btn) {
+  posStep = step;
+  btn.parentElement.querySelectorAll('.step-chip').forEach(chip => {
+    if (chip.textContent.includes('mm')) {
+      chip.classList.toggle('active', chip === btn);
     }
-    if (elements.drawPreview && data.draw_gen_id !== undefined && data.draw_gen_id !== lastDrawGenId) {
-        lastDrawGenId = data.draw_gen_id;
-        if (lastDrawGenId > 0) {
-            elements.drawPreview.src = `${API_BASE}/draw/preview.png?t=${Date.now()}`;
-            elements.drawPreview.classList.remove('hidden');
-        }
+  });
+}
+
+function setRotStep(step, btn) {
+  rotStep = step;
+  btn.parentElement.querySelectorAll('.step-chip').forEach(chip => {
+    if (chip.textContent.includes('°') && !chip.textContent.includes('mm')) {
+      chip.classList.toggle('active', chip === btn);
     }
-
-    elements.currentCmd.textContent = data.current_cmd ? ('当前命令: ' + data.current_cmd) : '';
-    elements.lastError.textContent = data.last_error ? ('⚠ ' + data.last_error) : '';
-    elements.mscOut.textContent = '0x' + (Number(data.msc_out || 0) & 0xFF).toString(16).padStart(2, '0').toUpperCase();
+  });
 }
 
-function updateConnectionStatus(connected) {
-    elements.connStatus.textContent = connected ? '● 已连接' : '● 连接断开';
-    elements.connStatus.style.background = connected ? 'rgba(16, 185, 129, 0.9)' : 'rgba(239, 68, 68, 0.9)';
+// 目标框的姿态使用度，只有绝对位姿接口使用弧度。
+function validVector(values, n) {
+  return Array.isArray(values) && values.length === n && values.every(Number.isFinite);
 }
 
-// ==================== 上电/下电 ====================
-async function sendPower(on) {
-    if (!on && !confirm('确定要下电吗？运动中的机器人会立即停止。')) return;
-    await safePost('/power', { on: on }, on ? '上电请求已发送' : '下电请求已发送');
+function readTarget(keys) {
+  const values = keys.map(key => document.getElementById('target_' + key).valueAsNumber);
+  return validVector(values, 6) ? values : null;
 }
 
-// ==================== 末端运动 ====================
-async function onHome() {
-    if (!confirm('回到机械零位 (关节角 0,0,90,0,-90,0)? 请确认周围无障碍物。')) return;
-    await safePost('/home', { speed: numVal('moveSpeed', 30) }, '回机械零位命令已下发');
+function readPose() {
+  return readTarget(cartKeys)?.map((v, i) => i < 3 ? v : v * Math.PI / 180);
 }
 
-async function onCandle() {
-    if (!confirm('回到蜡烛位 (六关节全 0°)? 请确认周围无障碍物。')) return;
-    await safePost('/candle', { speed: numVal('moveSpeed', 30) }, '回蜡烛位命令已下发');
+function fillJointPreset(values) {
+  if (!validVector(values, 6)) return;
+  jointKeys.forEach((key, i) => {
+    document.getElementById('target_' + key).value = +values[i].toFixed(6);
+    updateJointDelta(i + 1);
+  });
+  updateGhost();
 }
 
-async function onStop() {
-    await safePost('/stop', {}, '停止命令已下发');
+function fillPose(pose) {
+  cartKeys.forEach((key, i) => {
+    const value = i < 3 ? pose[i] : pose[i] * 180 / Math.PI;
+    document.getElementById('target_' + key).value = +value.toFixed(i < 3 ? 8 : 6);
+    updateCartDelta(key);
+  });
 }
 
-function onMoveModeChange() {
-    const modeEl = document.getElementById('moveMode');
-    if (!modeEl || !document.getElementById('jointsInputs')) { console.warn('移动方式元素缺失, 跳过 (请 Ctrl+F5 强刷页面)'); return; }
-    const mode = modeEl.value;
-    document.getElementById('jointsInputs').classList.toggle('hidden', mode !== 'movej');
-    document.getElementById('xyzInputs').classList.toggle('hidden', mode !== 'movel');
-    document.getElementById('rpyInputs').classList.toggle('hidden', mode !== 'movel');
-    document.getElementById('movelHint').classList.toggle('hidden', mode !== 'movel');
-    document.getElementById('speedLabel').textContent =
-        mode === 'movej' ? '速度 % (MoveJ: 1~100)' : '直线速度参数 (实验值 50)';
-    const sp = document.getElementById('moveSpeed');
-    if (mode === 'movel' && Number(sp.value) <= 100) sp.value = 50;
+function freshStatus() {
+  return connected && Date.now() - lastUpdate < 2000;
 }
 
-function fillCurrentPose() {
-    if (!lastStatus) return;
-    const mode = document.getElementById('moveMode').value;
-    if (mode === 'movej') {
-        (lastStatus.joints || []).forEach((v, i) => {
-            if (elements.jointInputs[i]) elements.jointInputs[i].value = Number(v).toFixed(2);
-        });
-    } else {
-        const xyz = lastStatus.tool_xyz || [];
-        document.getElementById('inX').value = xyz[0] !== undefined ? (xyz[0] * 1000).toFixed(1) : '';
-        document.getElementById('inY').value = xyz[1] !== undefined ? (xyz[1] * 1000).toFixed(1) : '';
-        document.getElementById('inZ').value = xyz[2] !== undefined ? (xyz[2] * 1000).toFixed(1) : '';
-        // tool_rpy 弧度 -> 度, 顺序 [yaw, pitch, roll]
-        const rpy = lastStatus.tool_rpy || [];
-        const rad2deg = 180 / Math.PI;
-        document.getElementById('inYaw').value = rpy[0] !== undefined ? (rpy[0] * rad2deg).toFixed(1) : '';
-        document.getElementById('inPitch').value = rpy[1] !== undefined ? (rpy[1] * rad2deg).toFixed(1) : '';
-        document.getElementById('inRoll').value = rpy[2] !== undefined ? (rpy[2] * rad2deg).toFixed(1) : '';
-    }
+function fillJointsFromCurrent() {
+  if (freshStatus()) fillJointPreset(liveState.joints);
 }
 
-async function onMove() {
-    const mode = document.getElementById('moveMode').value;
-    const speed = numVal('moveSpeed', mode === 'movej' ? 30 : 50);
-    if (mode === 'movej') {
-        const joints = elements.jointInputs.map(inp => {
-            const v = parseFloat(inp.value);
-            return isNaN(v) ? 0 : v;
-        });
-        await safePost('/movej', { joints: joints, speed: speed }, 'MoveJ 命令已下发');
-    } else {
-        // 前端输入 mm / 度, 接口用米 / 弧度; 姿态角三个都填才发, 全空 = 保持当前姿态
-        const body = {
-            x: numVal('inX', 0) / 1000,
-            y: numVal('inY', 0) / 1000,
-            z: numVal('inZ', 0) / 1000,
-            speed: speed
-        };
-        const degVals = ['inYaw', 'inPitch', 'inRoll'].map(id => parseFloat(document.getElementById(id).value));
-        const filled = degVals.filter(v => !isNaN(v)).length;
-        if (filled > 0 && filled < 3) { alert('姿态角要么三个都填 (Yaw/Pitch/Roll), 要么全空 (保持当前姿态)。'); return; }
-        if (filled === 3) {
-            const rad = Math.PI / 180;
-            body.yaw = degVals[0] * rad;
-            body.pitch = degVals[1] * rad;
-            body.roll = degVals[2] * rad;
-        }
-        await safePost('/movel', body, 'MoveL 命令已下发');
-    }
+function fillCartFromCurrent() {
+  if (freshStatus()) fillPose([...liveState.tool_xyz, ...liveState.tool_rpy]);
 }
 
-// ==================== Jog ====================
-function onJogModeChange() {
-    const jogModeEl = document.getElementById('jogMode');
-    const jointPanel = document.getElementById('jointJogPanel');
-    const cartPanel = document.getElementById('cartJogPanel');
-    if (!jogModeEl || !jointPanel || !cartPanel) { console.warn('Jog面板元素缺失, 跳过模式切换 (页面或app.js可能为旧缓存, 请 Ctrl+F5 强刷)'); return; }
-    const mode = jogModeEl.value;
-    jointPanel.classList.toggle('hidden', mode !== 'joint');
-    cartPanel.classList.toggle('hidden', mode !== 'cart');
-    document.getElementById('jogSpeedLabel').textContent = mode === 'joint' ? '速度 %' : '速度参数 (实验值 50)';
-    document.getElementById('jogHint').textContent = mode === 'joint'
-        ? '每点一次按钮 = 该关节往对应方向走一个步长 (其他关节不动)。大步长请先小步试。'
-        : '每点一次按钮 = 末端沿基坐标系该轴走一个步长 (平移 mm / 旋转 °), 其余轴保持; 走 MoveL 安全检查, 靠近奇异位时会被拒绝。';
-    const sp = document.getElementById('jogSpeed');
-    if (mode === 'cart' && Number(sp.value) <= 100) sp.value = 50;
+function syncAllFromCurrent() {
+  fillJointsFromCurrent();
+  fillCartFromCurrent();
 }
 
-async function onJogClick(e) {
-    const btn = e.target.closest('button[data-joint]');
-    if (!btn) return;
-    const joint = Number(btn.dataset.joint);
-    const dir = Number(btn.dataset.dir);
-    const step = numVal('jogStep', 1);
-    await safePost('/jog', { joint: joint, delta: dir * step, speed: numVal('jogSpeed', 20) },
-        `Jog 已下发: 关节${joint} ${dir > 0 ? '+' : '-'}${step}°`);
+async function previewTarget(fk) {
+  if (!freshStatus()) return alert('正逆解需要 C++ 后端，可使用 --demo 演示模式。');
+  const input = fk ? readTarget(jointKeys) : readPose();
+  if (!input) return alert('请先完整填写六个目标值。');
+  const result = await safePost(fk ? '/fk' : '/ik', fk ? { joints: input } : { pose: input });
+  if (!result) return;
+  const now = fk ? readTarget(jointKeys) : readPose();
+  if (!now || now.some((v,i) => v !== input[i])) return;
+  const output = fk ? result.pose : result.joints;
+  if (!validVector(output, 6)) return alert('预览返回值无效，请检查后端版本。');
+  if (fk) fillPose(output);
+  else fillJointPreset(output);
 }
 
-async function onCartJogClick(e) {
-    const btn = e.target.closest('button[data-cart-axis]');
-    if (!btn) return;
-    const axis = btn.dataset.cartAxis;
-    const dir = Number(btn.dataset.dir);
-    const isRot = (axis === 'yaw' || axis === 'pitch' || axis === 'roll');
-    const step = isRot ? numVal('cartStepDeg', 5) : numVal('cartStepMm', 5);
-    await safePost('/cartjog', { axis: axis, delta: dir * step, speed: numVal('jogSpeed', 50) },
-        `笛卡尔步进已下发: ${axis} ${dir > 0 ? '+' : '-'}${step}${isRot ? '°' : 'mm'}`);
+function previewFK() { return previewTarget(true); }
+function previewIK() { return previewTarget(false); }
+
+let sendingMotion = false;
+async function sendMotion(endpoint, body) {
+  if (!freshStatus()) return alert('未连接后端或状态过期，未发送运动。');
+  if (sendingMotion || liveState.moving || liveState.busy) return alert('正在执行指令，请等停止后再操作。');
+  if (liveState.demo !== true) {
+    const bus = liveState.ethercat;
+    if (!bus?.link_up || bus.expected !== 8 || bus.responding !== 8 ||
+        bus.online_mask !== 255 || bus.op_mask !== 255) return alert('从站未全部就绪，未发送运动。');
+    if (!liveState.powered) return alert('请先核对安全条件并手动使能伺服。');
+  }
+  sendingMotion = true;
+  try {
+    await safePost(endpoint, body);
+  } finally {
+    sendingMotion = false;
+  }
 }
 
-// ==================== 示教 ====================
-async function refreshTeachList() {
-    try {
-        const resp = await fetch(`${API_BASE}/teach`);
-        const data = await resp.json();
-        const pts = data.points || [];
-        const ol = document.getElementById('teachList');
-        ol.innerHTML = '';
-        pts.forEach((p, idx) => {
-            const li = document.createElement('li');
-            const kindName = p.kind === 1 ? 'MoveL' : 'MoveJ';
-            const poseStr = (p.pose || []).map(v => Number(v).toFixed(2)).join(', ');
-            li.innerHTML = `<b>${escapeHtml(p.name)}</b> (${kindName}, 速度 ${p.speed}) [${poseStr}]` +
-                `<button data-del="${idx}">删除</button>`;
-            ol.appendChild(li);
-        });
-        if (pts.length === 0) ol.innerHTML = '<li>还没有示教点: 先把机器人移到目标位置, 点上方记录按钮</li>';
-        const placeSel = document.getElementById('visionPlaceSelect');
-        if (placeSel) {
-            const prev = placeSel.value;
-            placeSel.innerHTML = '<option value="-1">只拾取，不放置</option>';
-            pts.forEach((p, idx) => {
-                const opt = document.createElement('option');
-                opt.value = String(idx);
-                opt.textContent = `${idx + 1}. ${p.name}`;
-                placeSel.appendChild(opt);
-            });
-            placeSel.value = Array.prototype.some.call(placeSel.options, o => o.value === prev) ? prev : '-1';
-        }
-    } catch (e) {
-        console.error('获取示教列表失败:', e);
-    }
-}
-function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// 点动接口与绝对位姿的单位不同。/cartjog 直接接收 mm 和 °。
+function jogJoint(joint, dir) {
+  return sendMotion('/jog', { joint, delta: jointStep * dir, speed: 20 });
 }
 
-async function onTeachRecord() {
-    const body = {
-        name: document.getElementById('teachName').value.trim(),
-        kind: document.getElementById('teachKind').value,
-        speed: numVal('teachSpeed', 30)
-    };
-    if (await safePost('/teach/record', body, '示教点已记录')) refreshTeachList();
+function jogCart(axis, dir) {
+  const axisNames = ['x', 'y', 'z', 'yaw', 'pitch', 'roll'];
+  const delta = (axis < 3 ? posStep : rotStep) * dir;
+  return sendMotion('/cartjog', { axis: axisNames[axis], delta, speed: 20 });
 }
 
-async function onTeachListClick(e) {
-    const btn = e.target.closest('button[data-del]');
-    if (!btn) return;
-    if (await safePost('/teach/delete', { index: Number(btn.dataset.del) }, '已删除示教点'))
-        refreshTeachList();
+// 插补类型决定接口与速度，目标类型决定传值。坐标转换和轨迹检查在规划线程内完成。
+function submitTarget(linear, useJoints) {
+  const target = useJoints ? readTarget(jointKeys) : readPose();
+  if (!target) return alert('请完整填写六个目标值，未发送运动。');
+  const speed = document.getElementById(linear ? 'lMaxVel' : 'jVelPerc').valueAsNumber;
+  if (!Number.isFinite(speed) || speed < 1 || speed > (linear ? 3000 : 100))
+    return alert('运动速度无效，请检查速度范围。');
+  if (useJoints) return sendMotion(linear ? '/movel' : '/movej', { joints: target, speed });
+  if (!linear) return sendMotion('/movej', { pose: target, speed });
+  const [x, y, z, yaw, pitch, roll] = target;
+  return sendMotion('/movel', { x, y, z, yaw, pitch, roll, speed });
 }
 
-async function onTeachPlay() {
-    if (!confirm('按记录顺序依次执行全部示教点? 路径上请无障碍物。')) return;
-    await safePost('/teach/play', {}, '示教回放已开始');
+function execMoveJoint() { return submitTarget(false, true); }
+function execMoveLine() { return submitTarget(true, false); }
+function execMoveLineFromJoints() { return submitTarget(true, true); }
+function execMoveJointFromCart() { return submitTarget(false, false); }
+
+// ==================== 电源控制 ====================
+async function requestPowerOn() {
+  await safePost('/power', { on: true });
 }
 
-async function onTeachClear() {
-    if (!confirm('确定清空全部示教点吗?')) return;
-    if (await safePost('/teach/clear', {}, '已清空')) refreshTeachList();
+async function stopMotion() {
+  await safePost('/stop', {});
+}
+
+// ==================== 示教功能 ====================
+async function teachRecord() {
+  await safePost('/teach/record', {});
+}
+
+async function teachDelete() {
+  await safePost('/teach/delete', {});
+}
+
+async function teachClear() {
+  if (!confirm('确定清空所有示教点？')) return;
+  await safePost('/teach/clear', {});
+}
+
+async function teachPlay() {
+  await safePost('/teach/play', {});
+}
+
+// ==================== IO 控制 ====================
+async function ioInstall() {
+  await safePost('/io', { byte: 0x01 });
+}
+
+async function ioUnload() {
+  await safePost('/io', { byte: 0x02 });
+}
+
+async function ioSuctionOn() {
+  await safePost('/io', { byte: 0x04 });
+}
+
+async function ioSuctionOff() {
+  await safePost('/io', { byte: 0x08 });
+}
+
+async function ioClear() {
+  await safePost('/io', { byte: 0x00 });
 }
 
 // ==================== 末端相机 ====================
-function visionBody(includePlace) {
-    const body = {
-        shape: document.getElementById('visionShape') ? document.getElementById('visionShape').value : 'any',
-        speed: numVal('visionSpeed', 30)
-    };
-    if (includePlace) {
-        body.descend_mm = numVal('visionDescend', 65);
-        const sel = document.getElementById('visionPlaceSelect');
-        body.place_index = sel ? (Number(sel.value) || 0) : -1;
-        if (sel && sel.value === '-1') body.place_index = -1;
-    }
-    return body;
+async function visionDetect() {
+  const shape = document.getElementById('visionShape').value;
+  await safePost('/vision/detect', { shape });
 }
 
-async function onVisionDetect() {
-    await safePost('/vision/detect', visionBody(false), '相机识别命令已下发，结果看相机状态');
+async function visionCenter() {
+  const shape = document.getElementById('visionShape').value;
+  const speed = parseFloat(document.getElementById('visionSpeed').value) || 20;
+  await safePost('/vision/center', { shape, speed });
 }
 
-async function onVisionCenter() {
-    if (!confirm('按识别结果自动XY对中（不下探）? 请确认机器人已在固定拍照位且周围无障碍。')) return;
-    await safePost('/vision/center', visionBody(false), '视觉对中命令已下发');
-}
-
-async function onVisionPick() {
-    const sel = document.getElementById('visionPlaceSelect');
-    const placeText = sel && sel.value !== '-1' ? sel.options[sel.selectedIndex].textContent : '只拾取，不放置';
-    const descend = numVal('visionDescend', 65);
-    if (!confirm(`执行吸盘抓取? 下探 ${descend}mm，放置点: ${placeText}。请确认物料位置和吸盘高度，急停在手边。`)) return;
-    await safePost('/vision/pick', visionBody(true), '视觉抓取命令已下发');
+async function visionPick() {
+  const shape = document.getElementById('visionShape').value;
+  const speed = parseFloat(document.getElementById('visionSpeed').value) || 20;
+  const descend_mm = parseFloat(document.getElementById('visionDescend').value) || 10;
+  const place_index = parseInt(document.getElementById('visionPlaceIndex').value) || -1;
+  await safePost('/vision/pick', { shape, speed, descend_mm, place_index });
 }
 
 // ==================== 图片绘画 ====================
-function drawNum(id, def) {
-    const el = document.getElementById(id);
-    return el ? numVal(id, def) : def;
-}
-function fillDrawCenter() {
-    if (!lastStatus || !lastStatus.tool_xyz) return;
-    const xEl = document.getElementById('drawCenterX');
-    const yEl = document.getElementById('drawCenterY');
-    if (xEl) xEl.value = (Number(lastStatus.tool_xyz[0]) * 1000).toFixed(1);
-    if (yEl) yEl.value = (Number(lastStatus.tool_xyz[1]) * 1000).toFixed(1);
-    saveDrawSettings();
-}
-function recordDrawPenZ() {
-    if (!lastStatus || !lastStatus.tool_xyz) return;
-    const zEl = document.getElementById('drawPenZ');
-    if (zEl) zEl.value = (Number(lastStatus.tool_xyz[2]) * 1000).toFixed(1);
-    saveDrawSettings();
-}
-function updateDrawPlaneText() {
-    const el = elements.drawPlaneText || document.getElementById('drawPlaneText');
-    if (!el) return;
-    if (drawPlanePts.length >= 3) {
-        const pl = computeDrawPlane();  // 顺带刷新诊断文案: 跨度/坡度/是否弃用平面
-        el.textContent = `纸面高度点：已记录 ${drawPlanePts.length} 个，开始绘画时${pl ? '用平面基准+高度图' : '用固定高度+高度图'}补偿（触纸状态记录，刷新不丢）。${lastDrawPlaneDiag}`;
-    } else {
-        el.textContent = `纸面高度点：${drawPlanePts.length}/3（建议：依次在纸面四角和中心触纸后点记录，至少 3 个）`;
-    }
-}
-function recordDrawPlanePoint() {
-    if (!lastStatus || !lastStatus.tool_xyz) return;
-    const pt = [Number(lastStatus.tool_xyz[0]), Number(lastStatus.tool_xyz[1]), Number(lastStatus.tool_xyz[2])];
-    if (pt.some(v => !Number.isFinite(v))) return;
-    drawPlanePts.push(pt);
-    if (drawPlanePts.length > 9) drawPlanePts.shift();
-    const zEl = document.getElementById('drawPenZ');
-    if (zEl) zEl.value = (pt[2] * 1000).toFixed(1);
-    updateDrawPlaneText();
-    saveDrawSettings();
-}
-function computeDrawPlane() {
-    if (drawPlanePts.length < 3) { lastDrawPlaneDiag = '平面拟合: 高度点不足 3 个, 未拟合。'; return null; }
-    // 先查点集跨度: 点挤在一起(或接近一条线)时拟合坡度会被触纸噪声放大成大斜率,
-    // 外推到整张纸就会画成沿方向的斜线。跨度不足直接不用平面, 走固定落笔高度。
-    let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
-    let mx = 0, my = 0, mz = 0;
-    for (const pt of drawPlanePts) {
-        minx = Math.min(minx, pt[0]); maxx = Math.max(maxx, pt[0]);
-        miny = Math.min(miny, pt[1]); maxy = Math.max(maxy, pt[1]);
-        mx += pt[0]; my += pt[1]; mz += pt[2];
-    }
-    if (maxx - minx < 0.04 || maxy - miny < 0.04) {
-        lastDrawPlaneDiag = `点集跨度 X=${((maxx - minx) * 1000).toFixed(0)}mm、Y=${((maxy - miny) * 1000).toFixed(0)}mm, 任一小于 40mm 已弃用平面(改固定高度+高度图 IDW)。`;
-        return null;
-    }
-    const n = drawPlanePts.length;
-    mx /= n; my /= n; mz /= n;
-    // 中心化后解 2x2 法方程 dz = a*dx + b*dy, 数值条件远好于原始坐标的 3x3 法方程
-    let sxx = 0, sxy = 0, syy = 0, sxz = 0, syz = 0;
-    for (const pt of drawPlanePts) {
-        const dx = pt[0] - mx, dy = pt[1] - my, dz = pt[2] - mz;
-        sxx += dx * dx; sxy += dx * dy; syy += dy * dy;
-        sxz += dx * dz; syz += dy * dz;
-    }
-    const det = sxx * syy - sxy * sxy;
-    if (!Number.isFinite(det) || Math.abs(det) < 1e-14) {
-        lastDrawPlaneDiag = '点集接近一条线(行列式过小), 已弃用平面(改固定高度+高度图 IDW)。';
-        return null;
-    }
-    const a = (sxz * syy - syz * sxy) / det;
-    const b = (syz * sxx - sxz * sxy) / det;
-    // 坡度 sanity: 桌面近水平, |a|/|b| > 0.01 (整张 220mm 漂移 >2.2mm) 视为噪声拟合, 弃用平面
-    if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a) > 0.01 || Math.abs(b) > 0.01) {
-        lastDrawPlaneDiag = `拟合坡度 a=${a.toFixed(4)}、b=${b.toFixed(4)} 超过 0.01 上限, 已弃用平面(改固定高度+高度图 IDW)。`;
-        return null;
-    }
-    lastDrawPlaneDiag = `平面拟合通过: 跨度 X=${((maxx - minx) * 1000).toFixed(0)}mm、Y=${((maxy - miny) * 1000).toFixed(0)}mm, a=${a.toFixed(4)}、b=${b.toFixed(4)}。`;
-    return { a: a, b: b, c: mz - a * mx - b * my };
-}
-function readFileAsBase64(file) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-            const text = String(reader.result || '');
-            resolve(text.includes(',') ? text.split(',').slice(1).join(',') : text);
-        };
-        reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
-        reader.readAsDataURL(file);
+async function uploadDrawImage() {
+  const fileInput = document.getElementById('drawImageFile');
+  if (!fileInput.files || !fileInput.files[0]) {
+    alert('请先选择图片');
+    return;
+  }
+
+  const file = fileInput.files[0];
+  const reader = new FileReader();
+  reader.onload = async (e) => {
+    const base64 = e.target.result.split(',')[1];
+    const width_mm = parseFloat(document.getElementById('drawWidth').value) || 220;
+    const height_mm = parseFloat(document.getElementById('drawHeight').value) || 160;
+    const center_x_mm = document.getElementById('drawCenterX').valueAsNumber;
+    const center_y_mm = document.getElementById('drawCenterY').valueAsNumber;
+    if (![center_x_mm,center_y_mm].every(Number.isFinite)) return alert('请填写纸面中心坐标。');
+
+    await safePost('/draw/generate', {
+      image_base64: base64,
+      filename: file.name,
+      width_mm,
+      height_mm,
+      center_x_mm,
+      center_y_mm
     });
-}
-async function onDrawGenerate() {
-    const input = document.getElementById('drawImage');
-    const file = input && input.files && input.files[0];
-    if (!file) { alert('请先选择一张线稿图片。'); return; }
-    if (file.size > 8 * 1024 * 1024) { alert('图片超过 8MB，请换一张更小的图片。'); return; }
-    const preview = elements.drawPreview || document.getElementById('drawPreview');
-    if (preview) {
-        preview.src = URL.createObjectURL(file);
-        preview.classList.remove('hidden');
-    }
-    try {
-        saveDrawSettings();
-        const imageBase64 = await readFileAsBase64(file);
-        await safePost('/draw/generate', {
-            image_base64: imageBase64,
-            filename: file.name,
-            width_mm: drawNum('drawWidth', 220),
-            height_mm: drawNum('drawHeight', 160),
-            center_x_mm: drawNum('drawCenterX', 140),
-            center_y_mm: drawNum('drawCenterY', 477)
-        }, '轨迹生成命令已下发，结果看绘画卡和预览图');
-    } catch (e) {
-        alert('读取图片失败: ' + e.message);
-        console.error('onDrawGenerate', e);
-    }
-}
-async function onDrawStart() {
-    if (!lastStatus || !lastStatus.draw_ready) { alert('请先上传图片并生成轨迹，状态显示已生成后再开始绘画。'); return; }
-    const penZ = drawNum('drawPenZ', NaN);
-    if (isNaN(penZ)) { alert('请先把笔尖慢慢降到刚接触纸面，点“记录当前Z为落笔高度”，或手动填写落笔高度 Z。'); return; }
-    const lift = drawNum('drawLift', 15);
-    const press = drawNum('drawPress', 1.2);
-    if (!Number.isFinite(press) || press < 0 || press > 3) { alert('压笔深度须为 0~3mm。'); return; }
-    const speed = drawNum('drawSpeed', 30);
-    const plane = computeDrawPlane();
-    console.log('[绘画诊断] 高度点=' + drawPlanePts.length + ' ' + lastDrawPlaneDiag + (plane ? ' 将发送平面 a=' + plane.a + ' b=' + plane.b + ' c=' + plane.c : ' 未发送平面(固定高度+IDW)'));
-    const body = {
-        pen_down_z_mm: penZ,
-        lift_mm: lift,
-        speed: speed,
-        press_mm: press
-    };
-    if (plane) {
-        body.plane_a = plane.a;
-        body.plane_b = plane.b;
-        body.plane_c = plane.c;
-    }
-    if (drawPlanePts.length >= 3) body.height_points = drawPlanePts;
-    saveDrawSettings();
-    if (!confirm(`开始绘画? 落笔高度 ${penZ.toFixed(1)}mm，压笔 ${press}mm，${drawPlanePts.length >= 3 ? '已启用纸面高度图补偿' : (plane ? '已启用纸面平面补偿' : '固定高度')}，抬笔 ${lift}mm，速度 ${speed}。${lastDrawPlaneDiag}请确认纸已固定、笔已装好、周围无障碍，急停在手边。`)) return;
-    await safePost('/draw/start', body, '绘画命令已下发');
-}
-async function onDrawTestPattern() {
-    saveDrawSettings();
-    const r = await safePost('/draw/testpattern', {
-        center_x_mm: drawNum('drawCenterX', 140),
-        center_y_mm: drawNum('drawCenterY', 477)
-    }, '方向测试线已生成，请点开始绘画');
-    if (r) alert('方向测试线已生成，请点“开始绘画”。画完后看横线、竖线、斜线、方框和圆哪条画不到，再调整高度点或压笔深度。');
+  };
+  reader.readAsDataURL(file);
 }
 
-// ==================== IO ====================
-async function onIoAction(action) {
-    await safePost('/io', { action: action }, 'IO 命令已下发: ' + action);
+async function drawTestPattern() {
+  const center_x_mm = document.getElementById('drawCenterX').valueAsNumber;
+  const center_y_mm = document.getElementById('drawCenterY').valueAsNumber;
+  if (![center_x_mm,center_y_mm].every(Number.isFinite)) return alert('请填写测试线中心坐标。');
+  await safePost('/draw/testpattern', { center_x_mm, center_y_mm });
 }
 
-// ==================== 定时器 ====================
-function startUpdate() {
-    if (updateTimer) clearInterval(updateTimer);
-    fetchStatus();
-    updateTimer = setInterval(fetchStatus, UPDATE_INTERVAL);
+function drawPreview() {
+  window.open(`${API_BASE}/draw/preview.png`, '_blank');
 }
-function stopUpdate() {
-    if (updateTimer) { clearInterval(updateTimer); updateTimer = null; }
+
+// 浏览器的 confirm 会暂停轮询。确认后重读一次，避免使用确认前的旧状态。
+async function confirmDrawAction(message) {
+  if (!freshStatus()) return alert('请先连接后端并检查状态。');
+  const previous = liveState;
+  if (!confirm(message)) return false;
+  if (!await pollStatus(true) || previous.demo !== liveState.demo ||
+      previous.draw_gen_id !== liveState.draw_gen_id || previous.powered !== liveState.powered ||
+      previous.joints.some((q,i) => Math.abs(q-liveState.joints[i]) > 0.05)) {
+    alert('连接、路径或起点发生变化，请重新核对。');
+    return false;
+  }
+  return true;
 }
-window.addEventListener('beforeunload', stopUpdate);
+
+let axisCheckPlan = null;
+function previewAxisCheck(axis) {
+  const run = document.getElementById('runAxisCheck');
+  run.disabled = true;
+  axisCheckPlan = null;
+  if (!['X','Y'].includes(axis) || !freshStatus() || liveState.moving || liveState.busy)
+    return alert('请先连接后端并等待静止。');
+  const [x,y,z] = liveState.tool_xyz.map(v => v * 1000);
+  const start = axis === 'X' ? x : y;
+  const plan = `${liveState.demo ? '演示' : '真机'} · 起点 (X, Y, Z) = (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}) mm，${axis} ${start.toFixed(1)} → ${(start+5).toFixed(1)} → ${start.toFixed(1)} mm`;
+  axisCheckPlan = { axis, plan, joints: liveState.joints.slice(), demo: liveState.demo };
+  document.getElementById('axisCheckPlan').textContent = plan;
+  run.textContent = `执行 ${axis} 悬空往返`;
+  run.disabled = false;
+}
+
+async function runAxisCheck() {
+  const preview = axisCheckPlan;
+  axisCheckPlan = null;
+  document.getElementById('runAxisCheck').disabled = true;
+  if (!preview || !freshStatus() || preview.demo !== liveState.demo ||
+      preview.joints.some((q,i) => Math.abs(q-liveState.joints[i]) > 0.05))
+    return alert('起点或连接已变，请重新生成预览。');
+  if (!liveState.powered) return alert('未使能，诊断未运行。');
+  if (!await confirmDrawAction(`${preview.plan}\n单程 5 mm，1 mm/s，不会先抬笔。确认示教器和急停可用、周围无人、全程有足够净空？`)) return;
+  await sendMotion('/draw/short-' + preview.axis.toLowerCase(), { start_joints: preview.joints });
+}
+
+async function drawStart() {
+  const ids = ['drawPenDownZ','drawLift','drawSpeed','drawPress'];
+  const fields = ids.map(id => document.getElementById(id));
+  if (fields.some(e => !Number.isFinite(e.valueAsNumber) || e.validity.rangeUnderflow || e.validity.rangeOverflow))
+    return alert('请完整填写有效的高度、抬笔距离、速度和压笔深度。');
+  const [pen_down_z_mm, lift_mm, speed, press_mm] = fields.map(e => e.valueAsNumber);
+  if (!await confirmDrawAction(`实际绘画目标 Z 为 ${(pen_down_z_mm-press_mm).toFixed(2)} mm（压笔 ${press_mm} mm）。请核对高度、路径及急停，确认开始？`)) return;
+  await sendMotion('/draw/start', { pen_down_z_mm, lift_mm, speed, press_mm });
+}
+
+// ==================== 工具函数 ====================
+async function safePost(endpoint, data) {
+  try {
+    const res = await fetch(`${API_BASE}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+
+    const result = await res.json();
+
+    if (!res.ok || !result.ok) {
+      alert(`操作失败: ${result.error || '未知错误'}`);
+      return false;
+    }
+
+    return result;
+  } catch (err) {
+    alert(`请求失败: ${err.message}`);
+    return false;
+  }
+}

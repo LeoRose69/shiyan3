@@ -25,10 +25,13 @@
 
 #include <iostream>
 #include <fstream>
+#include <chrono>
+#include <iomanip>
 #include <sstream>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
+#include <future>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -95,12 +98,13 @@ static deque<double> g_pending_traj;
 static mutex g_pending_mutex;
 atomic<bool> g_stop_requested(false);   // /stop 标志: 实时线程在周期开头处理 (清运动库队列)
 atomic<long> g_queue_remaining(0);
-atomic<long> g_sample_counter(0);       // 实时线程已消费的轨迹样本总数(单调递增), 分块纠偏同步用, 不依赖队列剩余量的时序估计
+atomic<long> g_sample_counter(0);       // 实时线程已消费的轨迹样本总数，绘画监测同步用
 static double g_last_end_q[6] = {0, 0, 0, 0, 0, 0};  // 规划线程用: 上一条成功运动的终点关节角 (回放连续性保护)
 static bool g_last_end_valid = false;      // 待执行点总数 = 规划队列 + 运动库队列 (实时线程更新, 规划线程只读它等空闲)
 
 void enqueueTraj(const deque<double>& traj) {
     lock_guard<mutex> lk(g_pending_mutex);
+    if (g_cancel_seq.load()) return; // 计算期间收到停止，禁止旧轨迹重新入队
     g_pending_traj.insert(g_pending_traj.end(), traj.begin(), traj.end());
 }
 // 只有实时线程调用: 运动库队列空了才把规划队列整批搬过去 (同一线程搬入+消费, 无竞态)
@@ -125,9 +129,15 @@ struct RobotStatus {
     double joint_angles[6];         // 当前关节角 (度)
     double tool_position[3];        // 末端位置 XYZ (米)
     double tool_rpy[3];             // 末端姿态 [yaw(Z), pitch(Y), roll(X)] (弧度, 与运动库 tr_2_rpy 顺序一致)
+    long sample_count;              // 与关节反馈在同一次实时循环发布
+    long long sample_us;            // 单调时钟，队列停止后仍能区分新反馈
     bool   is_powered;              // 上电状态
     bool   is_moving;               // 关节运动队列非空
     bool   is_demo;                 // 演示模式
+    bool   ec_sampled;
+    bool   ec_link;
+    unsigned int ec_responding, ec_online_mask, ec_op_mask;
+    int    actual_inc[6];
     bool   busy;                    // 规划线程忙
     int    msc_out;                 // 当前 MSC 输出字节
     int    teach_count;             // 示教点数
@@ -170,7 +180,12 @@ void setDrawText(const string& msg) {
 }
 
 // 把运动库当前关节角 + 正运动学结果发布到共享状态 (实时线程调用)
+static long long steadyUs() {
+    return chrono::duration_cast<chrono::microseconds>(chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 void publishStatus(bool moving) {
+    const long long stamp = steadyUs();
     double q[6];
     for (int i = 0; i < 6; i++) q[i] = g_general_6s->getActPositionAngle(i);
     VectorXd qv(6);
@@ -181,6 +196,8 @@ void publishStatus(bool moving) {
 
     lock_guard<mutex> lock(g_status_mutex);
     for (int i = 0; i < 6; i++) g_robot_status.joint_angles[i] = q[i];
+    g_robot_status.sample_count = g_sample_counter.load();
+    g_robot_status.sample_us = stamp;
     for (int i = 0; i < 3; i++) {
         g_robot_status.tool_position[i] = c(i);
         g_robot_status.tool_rpy[i] = c(3 + i);
@@ -438,7 +455,7 @@ static void check_domain1_state() {
     domain1_state = ds;
 }
 static void check_master_state() {
-    ec_master_state_t ms;
+    ec_master_state_t ms = {};
     ecrt_master_state(master, &ms);
     if (ms.slaves_responding != master_state.slaves_responding)
         printf("[EtherCAT] %u slave(s) responding\n", ms.slaves_responding);
@@ -449,10 +466,26 @@ static void check_master_state() {
     master_state = ms;
 }
 static void check_slave_config_states(int i) {
-    ec_slave_config_state_t s;
+    ec_slave_config_state_t s = {};
     ecrt_slave_config_state(sc[i], &s);
     if (s.operational == 1) flag[i] = 1;
     sc_state[i] = s;
+}
+
+// 只转发实时线程本轮采样值。上电状态机的 flag 会保留历史状态，不能用于显示。
+static void publishBusStatus(const int actualInc[6]) {
+    unsigned online = 0, op = 0;
+    for (int i = 0; i < num_; ++i) {
+        if (sc_state[i].online) online |= 1u << i;
+        if (sc_state[i].online && sc_state[i].operational) op |= 1u << i;
+    }
+    lock_guard<mutex> lock(g_status_mutex);
+    g_robot_status.ec_sampled = true;
+    g_robot_status.ec_link = master_state.link_up;
+    g_robot_status.ec_responding = master_state.slaves_responding;
+    g_robot_status.ec_online_mask = online;
+    g_robot_status.ec_op_mask = op;
+    for (int j = 0; j < 6; ++j) g_robot_status.actual_inc[j] = actualInc[j];
 }
 
 // 伺服上电状态机 (每 100ms 在实时线程里推进一步, 比老师版 2s 一步更快但顺序相同)。
@@ -597,10 +630,11 @@ void cyclic_task() {
 
         if (cycle % 2000 == 0) {   // 每 2 秒打印一次总线状态 (老师版同节奏)
             check_domain1_state();
-            check_master_state();
         }
         if (cycle % 100 == 0) {    // 每 100ms 更新从站就绪标志 + 推进一步上电状态机
+            check_master_state();
             for (int i = 0; i < 8; i++) check_slave_config_states(i);
+            publishBusStatus(actualInc);
             power_state_machine(actualInc);
         }
 
@@ -815,7 +849,12 @@ void loadTeachPoints() {
 }
 
 // ==================== 运动规划线程 (唯一算轨迹+下发的地方) ====================
-enum MotionType { MT_HOME, MT_CANDLE, MT_MOVEJ, MT_MOVEL, CMD_JOG, CMD_CARTJOG, MT_VISION_DETECT, MT_VISION_CENTER, MT_VISION_PICK, MT_DRAW_GENERATE, MT_DRAW, MT_PLAY, MT_STOP, MT_IO_PULSE };
+enum MotionType { MT_HOME, MT_CANDLE, MT_MOVEJ, MT_MOVEL, CMD_JOG, CMD_CARTJOG, MT_VISION_DETECT, MT_VISION_CENTER, MT_VISION_PICK, MT_DRAW_GENERATE, MT_DRAW, MT_PLAY, MT_STOP, MT_IO_PULSE,
+                  MT_FK, MT_IK, MT_MOVEL_FROM_JOINTS, MT_MOVEJ_FROM_POSE };
+struct Conversion {
+    double values[6] = {};
+    string error;
+};
 struct DrawHeightPt {
     double x;
     double y;
@@ -824,6 +863,7 @@ struct DrawHeightPt {
     DrawHeightPt(double xx, double yy, double zz) : x(xx), y(yy), z(zz) {}
 };
 struct MotionCmd {
+    shared_ptr<promise<Conversion> > preview;  // 只读预览的返回通道，不会发运动命令
     MotionType type;
     double v[6];        // movej: 目标关节角(度) / movel: x y z yaw pitch roll(米,弧度,顺序与运动库一致) / jog: v[0]=delta
     double speed;       // movej/jog: 速度百分比 1~100; movel: 直线速度参数(老师实验值 50)
@@ -834,6 +874,8 @@ struct MotionCmd {
     int    place_index;  // 视觉抓放放置点下标, -1=只抓起不放置
     double descend_m;    // 视觉抓取/放置下探深度 (米)
     string draw_input;   // 绘画生成用: 已保存到运行目录的上传图片文件名
+    char check_axis = 0;   // 0 表示普通绘画，'X' / 'Y' 表示单独确认的悬空往返
+    double check_mm = 0;   // 由后端路由固定，网页不能任意指定距离
     double pen_down_z_m; // 绘画执行用: 笔尖接触纸面时的 TCP Z (米)
     double lift_m;       // 绘画执行用: 落笔后抬起高度 (米)
     bool   has_plane;    // 绘画执行用: 是否给出纸面平面 z=a*x+b*y+c (米)
@@ -858,9 +900,53 @@ void enqueueCmd(const MotionCmd& c) {
     g_cmd_cv.notify_one();
 }
 
+// 停止请求与绘画越限共用同一条清队列路径。只有实时线程操作运动库队列。
+static void cancelPendingMotion() {
+    lock_guard<mutex> commands(g_cmd_mutex);
+    g_cancel_seq.store(true);
+    g_cmd_queue.clear();
+    NeedPowerOn.store(false);
+    lock_guard<mutex> pending(g_pending_mutex);
+    g_pending_traj.clear();
+    g_stop_requested.store(true);
+}
+
 static bool allFinite(const double v[6]) {
     for (int i = 0; i < 6; i++) if (!std::isfinite(v[i])) return false;
     return true;
+}
+
+// 以旋转矩阵检查姿态，避免同一姿态的 ±180° 欧拉角被当作大偏差。
+static bool poseMatches(const MatrixXd& actual, const MatrixXd& goal, double metres, double radians) {
+    if (!actual.allFinite() || !goal.allFinite()) return false;
+    Matrix3d delta = actual.block<3,3>(0,0).transpose() * goal.block<3,3>(0,0);
+    return (actual.block<3,1>(0,3) - goal.block<3,1>(0,3)).norm() <= metres
+        && AngleAxisd(delta).angle() <= radians;
+}
+
+// 只在规划线程调用。正解预览与跨坐标运动共用同一套单位和逆解分支。
+static Conversion convertTarget(const MotionCmd& cmd) {
+    Conversion out;
+    if (cmd.type == MT_FK || cmd.type == MT_MOVEL_FROM_JOINTS) {
+        if (!calcToolPose(cmd.v, out.values, out.values + 3) || !allFinite(out.values))
+            out.error = "正解失败，请核对关节角";
+        return out;
+    }
+    double current[6];
+    getSnapshotJoints(current);
+    VectorXd seed = Map<const VectorXd>(current, 6);
+    VectorXd pose = Map<const VectorXd>(cmd.v, 6);
+    MatrixXd goal = g_general_6s->rpy_2_tr(pose), actual;
+    VectorXd solution = seed;
+    g_general_6s->calc_inverse_kin(goal, seed, solution);
+    // 解析逆解在无解时可能原样返回 seed，必须以正解回算核对。
+    g_general_6s->calc_forward_kin(solution, actual);
+    if (!solution.allFinite() || !poseMatches(actual, goal, 0.00001, 0.0001)) {
+        out.error = "逆解未通过位置和姿态复核，请检查目标可达性及腕部奇异位形";
+    } else {
+        for (int i = 0; i < 6; ++i) out.values[i] = solution(i);
+    }
+    return out;
 }
 
 // 等两层队列都排空 (只看实时线程发布的计数, 不直接读运动库 deque, 避免跨线程读容器)
@@ -880,6 +966,7 @@ static bool waitIdle(int timeout_ms) {
 static bool waitQueueDone(int timeout_ms) {
     int waited = 0;
     while (waited < 2000) {
+        if (g_cancel_seq.load()) return false;
         if (g_queue_remaining.load() > 0) break;
         usleep(2000);
         waited += 2;
@@ -889,9 +976,11 @@ static bool waitQueueDone(int timeout_ms) {
 
 // 确保已上电 (没上电就请求上电并等), 最多等 15 秒 (状态机约需数秒)
 static bool ensurePowered() {
+    if (g_cancel_seq.load()) return false;
     if (PowerStatus.load()) return true;
     NeedPowerOn.store(true);
     for (int i = 0; i < 150; i++) {
+        if (g_cancel_seq.load()) { NeedPowerOn.store(false); return false; }
         if (PowerStatus.load()) return true;
         usleep(100000);
     }
@@ -982,7 +1071,10 @@ static bool executeMoveJ(const double target[6], double speed, const string& lab
     setCurrentCmd(label);
     enqueueTraj(traj);   // 只进规划队列, 由实时线程搬进运动库 (避免跨线程并发读写 deque)
     int dur_ms = (int)(traj.size() / 6) + 10000;
-    if (!waitQueueDone(dur_ms)) setLastError(label + "警告: 超时仍在运动中");
+    if (!waitQueueDone(dur_ms) || g_cancel_seq.load()) {
+        setLastError(label + (g_cancel_seq.load() ? "已取消" : "超时，请检查运动状态"));
+        setCurrentCmd(""); g_last_end_valid = false; return false;
+    }
     for (int i = 0; i < 6; i++) g_last_end_q[i] = target[i];
     g_last_end_valid = true;
     setCurrentCmd("");
@@ -994,7 +1086,8 @@ static bool executeMoveJ(const double target[6], double speed, const string& lab
 // 安全检查沿用老师 plan_line_move 的四项思路 (起点跳变/单步/总变化/终点误差), 但单步超速不再直接拒绝:
 // 运动库给出的轨迹若只是整体太快 (峰值关节速度 >0.05°/ms), 就按比例插入中间点拉伸时间后执行;
 // 只有单步 >0.40°/ms (疑似逆解跳变) 才整条拒绝。姿态顺序与运动库一致: [yaw(Z), pitch(Y), roll(X)] (弧度)。
-static bool executeMoveL(const double targetPose[6], bool has_rpy, double maxVel, const string& label) {
+static bool executeMoveL(const double targetPose[6], bool has_rpy, double maxVel, const string& label,
+                         const double* requestedJoints = nullptr) {
     if (!allFinite(targetPose)) { setLastError(label + "被拒绝: 目标含 NaN/Inf"); return false; }
     if (!ensurePowered()) return false;
     if (!waitIdle(30000)) { setLastError(label + "被拒绝: 前一条运动还没结束"); return false; }
@@ -1057,10 +1150,24 @@ static bool executeMoveL(const double targetPose[6], bool has_rpy, double maxVel
     n = traj.size() / 6;
     if (maxDev > 60.0)   { setLastError(label + "被拒绝: 关节总变化 >60° (直线走太远, 请分步或先 MoveJ 中转)"); return false; }
     if (perr > 0.002)    { setLastError(label + "被拒绝: 终点位置误差 >2mm (目标可能不可达)"); return false; }
+    if (!poseMatches(Te, g_general_6s->rpy_2_tr(c1), 0.002, 0.5 * M_PI / 180)) {
+        setLastError(label + "被拒绝: 终点姿态误差超过 0.5°"); return false;
+    }
+    if (requestedJoints) {
+        for (int i = 0; i < 6; ++i) {
+            if (fabs(qe(i) - requestedJoints[i]) > 0.5) {
+                setLastError(label + "被拒绝: 直线终点与给定关节角不一致，请核对逆解分支");
+                return false;
+            }
+        }
+    }
 
     setCurrentCmd(label);
     enqueueTraj(traj);   // 只进规划队列, 由实时线程搬进运动库 (避免跨线程并发读写 deque)
-    if (!waitQueueDone((int)(n + 10000))) setLastError(label + "警告: 超时仍在运动中");
+    if (!waitQueueDone((int)(n + 10000)) || g_cancel_seq.load()) {
+        setLastError(label + (g_cancel_seq.load() ? "已取消" : "超时，请检查运动状态"));
+        setCurrentCmd(""); g_last_end_valid = false; return false;
+    }
     for (int j = 0; j < 6; j++) g_last_end_q[j] = traj[(n - 1) * 6 + j];
     g_last_end_valid = true;
     setCurrentCmd("");
@@ -1512,9 +1619,232 @@ static bool buildDrawStrokeTraj(const vector<DrawIkPoint>& pts, double speedMmS,
     }
     return false;
 }
+// 保护比较始终使用原始偏差。显示和导出不截断越限值，也不做延迟补偿。
+static const double DRAW_Z_LIMIT_MM = 0.5;
+static bool drawBusReady(const RobotStatus& s) {
+    return s.is_demo || (s.ec_sampled && s.ec_link && s.ec_responding == num_ &&
+                         s.ec_online_mask == 255 && s.ec_op_mask == 255);
+}
+
+struct DrawReading {
+    long long us;
+    long k;
+    size_t stroke;
+    const char* phase;
+    double command[6], feedback[6], ref[3], actual[3], dz, maxJoint;
+    double axisZ[6]; // 只替换一个轴，估算其对模型 Z 的影响，不是故障判定
+};
+
+static DrawReading drawSnapshot(long base, size_t stroke, bool& ready) {
+    DrawReading r = {};
+    r.stroke = stroke;
+    lock_guard<mutex> lock(g_status_mutex);
+    r.us = g_robot_status.sample_us;
+    r.k = g_robot_status.sample_count - base;
+    ready = drawBusReady(g_robot_status);
+    for (int j = 0; j < 6; ++j) r.feedback[j] = g_robot_status.joint_angles[j];
+    return r;
+}
+
+static bool compareDrawSample(DrawReading& r, const deque<double>& traj) {
+    if (r.k <= 0 || r.k > (long)(traj.size()/6) || !allFinite(r.feedback)) return false;
+    double rpy[3];
+    for (int j = 0; j < 6; ++j) {
+        r.command[j] = traj[(r.k - 1)*6 + j];
+        r.maxJoint = max(r.maxJoint, fabs(r.feedback[j] - r.command[j]));
+    }
+    if (!allFinite(r.command) || !calcToolPose(r.command,r.ref,rpy) ||
+        !calcToolPose(r.feedback,r.actual,rpy)) return false;
+    for (int j = 0; j < 3; ++j) {
+        r.ref[j] *= 1000;
+        r.actual[j] *= 1000;
+        if (!std::isfinite(r.ref[j]) || !std::isfinite(r.actual[j])) return false;
+    }
+    r.dz = r.actual[2] - r.ref[2];
+    return true;
+}
+
+// 仅规划线程记录。HTTP 只读已完成的结果，不在 1 kHz 线程写文件或做额外正解。
+static mutex g_trace_mutex;
+static deque<DrawReading> g_last_trace;
+static char g_trace_mode;
+struct DrawTrace {
+    const char mode;
+    double peakDz = 0;
+    deque<DrawReading> rows;
+    explicit DrawTrace(char m) : mode(m) {
+        lock_guard<mutex> lk(g_trace_mutex);
+        g_last_trace.clear();
+    }
+    ~DrawTrace() {
+        lock_guard<mutex> lk(g_trace_mutex);
+        g_trace_mode = mode;
+        g_last_trace.swap(rows);
+    }
+    void record(DrawReading& r, const char* phase, bool print) {
+        r.phase = phase;
+        if (fabs(r.dz) > fabs(peakDz)) peakDz = r.dz;
+        double mixed[6], xyz[3], rpy[3];
+        copy(r.command, r.command+6, mixed);
+        for (int j = 0; j < 6; ++j) {
+            mixed[j] = r.feedback[j];
+            r.axisZ[j] = calcToolPose(mixed,xyz,rpy) ? xyz[2]*1000 - r.ref[2] : NAN;
+            mixed[j] = r.command[j];
+        }
+        if (rows.size() >= 2000) rows.pop_front();
+        rows.push_back(r);
+        if (print) {
+            printf("[DrawYZ] stroke=%zu k=%ld Ycmd=%.3f Zcmd=%.4f Yfb=%.3f Zfb=%.4f dZ=%+.4f mm Xcmd=%.3f Xfb=%.3f phase=%s\n",
+                   r.stroke,r.k,r.ref[1],r.ref[2],r.actual[1],r.actual[2],r.dz,r.ref[0],r.actual[0],phase);
+        }
+    }
+};
+
+static string drawTraceCsv() {
+    deque<DrawReading> rows;
+    char mode;
+    {
+        lock_guard<mutex> lk(g_trace_mutex);
+        if (g_last_trace.empty()) return "";
+        mode = g_trace_mode;
+        rows = g_last_trace;
+    }
+    ostringstream out;
+    out << "mode,t_ms,stroke,k,phase,Xcmd_mm,Ycmd_mm,Zcmd_mm,Xfb_mm,Yfb_mm,Zfb_mm,dZ_mm";
+    for (const char* key : {"qcmd_deg_","qfb_deg_","single_axis_dZ_mm_"})
+        for (int j = 1; j <= 6; ++j) out << "," << key << j;
+    out << ",source\n" << fixed << setprecision(7);
+    const char* source = g_demo_mode.load() ? "demo" : "ethercat";
+    for (const DrawReading& r : rows) {
+        out << mode << ',' << (r.us-rows.front().us)/1000.0 << ',' << r.stroke << ',' << r.k << ',' << r.phase;
+        for (double x : r.ref) out << ',' << x;
+        for (double x : r.actual) out << ',' << x;
+        out << ',' << r.dz;
+        for (double q : r.command) out << ',' << q;
+        for (double q : r.feedback) out << ',' << q;
+        for (double z : r.axisZ) out << ',' << z;
+        out << ',' << source << '\n';
+    }
+    return out.str();
+}
+
+// 已经请求清队列，后续只读反馈。使用最终已消费的样本作参考，不能假定按下停止就瞬时到位。
+static void observeDrawStop(DrawTrace& trace, const deque<double>& traj, long base, const DrawReading& trip) {
+    const long long deadline = steadyUs() + 1000000;
+    long long last = trip.us, printed = trip.us;
+    double peak = fabs(trip.dz), finalDz = trip.dz;
+    while (steadyUs() < deadline && PowerStatus.load() && !NeedPowerOff.load()) {
+        usleep(2000);
+        bool ready;
+        DrawReading r = drawSnapshot(base, trip.stroke, ready);
+        if (!ready || steadyUs()-r.us > 100000 || r.k < trip.k) break;
+        if (r.us <= last) continue;
+        if (!compareDrawSample(r,traj)) break;
+        last = r.us;
+        const bool print = last-printed >= 100000;
+        trace.record(r,"after_stop",print);
+        if (print) printed = last;
+        peak = max(peak,fabs(r.dz));
+        finalDz = r.dz;
+    }
+    printf("[DrawYZ] stop observation=%.1fms maxAbsDZ=%.4fmm lastDZ=%+.4fmm\n",
+           (last-trip.us)/1000.0, peak, finalDz);
+}
+
+// 使用同一快照里的样本计数和反馈角。只发送预检轨迹，绝不把反馈偏差加回指令。
+static bool streamDrawStroke(const deque<double>& traj, size_t stroke, DrawTrace& trace, bool check) {
+    const long total = (long)(traj.size()/6), base = g_sample_counter.load();
+    long sent = 0, last = 0;
+    long long progress = steadyUs(), lastStamp = 0, holdStart = 0;
+    double peakJoint = 0, peakZ = 0, minZ = 1e9, maxZ = -1e9;
+    auto fail = [&](const string& why) {
+        cancelPendingMotion();
+        g_last_end_valid = false;
+        setLastError("绘画已请求停止: " + why);
+        return false;
+    };
+    while (true) {
+        if (g_cancel_seq.load()) return false;
+        if (!PowerStatus.load() || NeedPowerOff.load()) return fail("伺服未使能或已请求下电");
+        bool ready;
+        DrawReading r = drawSnapshot(base,stroke,ready);
+        const long long now = steadyUs();
+        if (!ready || now-r.us > 100000) return fail("总线未就绪或反馈快照过期");
+        if (r.k > sent || (last > 0 && r.k < last)) return fail("样本计数异常");
+        if (now-progress > 500000) return fail("执行计数或反馈更新超时");
+        if (r.k > last || (holdStart && r.us > lastStamp)) {
+            if (!compareDrawSample(r,traj)) return fail("反馈无效或高度回算失败");
+            peakJoint = max(peakJoint,r.maxJoint);
+            peakZ = max(peakZ,fabs(r.dz));
+            minZ = min(minZ,r.ref[2]);
+            maxZ = max(maxZ,r.ref[2]);
+            const bool endCheck = holdStart && r.us-holdStart >= 500000;
+            const bool missedEnd = endCheck && (r.maxJoint > 0.05 || fabs(r.dz) > 0.1 ||
+                hypot(r.actual[0]-r.ref[0], r.actual[1]-r.ref[1]) > 0.1);
+            if (r.maxJoint > 2.0 || fabs(r.dz) > DRAW_Z_LIMIT_MM || missedEnd) {
+                // 先停止，再记录、回算单轴贡献和观察，不能为收集数据多走一段。
+                char msg[320];
+                snprintf(msg, sizeof(msg), "第%zu段 %s，轴偏差峰值 %.3f°，Y %.2f mm，目标Z %.3f mm，反馈Z %.3f mm，偏差 %+.3f mm",
+                         stroke, missedEnd ? "悬空终点未收敛" : "跟随偏差越限",peakJoint,r.actual[1],r.ref[2],r.actual[2],r.dz);
+                fail(msg);
+                trace.record(r,"trip",true);
+                observeDrawStop(trace,traj,base,r);
+                return false;
+            }
+            trace.record(r,holdStart ? "hold" : "move",
+                         !last || r.k/100 != last/100 || (!holdStart && r.k==total) || endCheck);
+            last = r.k;
+            lastStamp = r.us;
+            progress = now;
+            if (last == total) {
+                if (!check || endCheck) break;
+                if (!holdStart) holdStart = r.us; // 两个端点都监测 500 ms，不再盲等折返
+            }
+        }
+        // 100 ms 分块，余量不足 40 ms 时补下一块。
+        if (sent < total && sent - (g_sample_counter.load()-base) <= 40) {
+            long next = min(sent+100, total);
+            enqueueTraj(deque<double>(traj.begin()+6*sent,traj.begin()+6*next));
+            sent = next;
+        }
+        usleep(2000);
+    }
+    printf("[DrawYZ] stroke=%zu Zcmd=[%.4f,%.4f]mm maxAbsDZ=%.4fmm maxJoint=%.4fdeg\n",
+           stroke,minZ,maxZ,peakZ,peakJoint);
+    return !g_cancel_seq.load();
+}
+
 static bool executeDraw(const MotionCmd& cmd) {
+    const bool check = cmd.check_axis != 0;
+    double penZ = cmd.pen_down_z_m;
     vector<DrawStrokePath> strokes;
-    { lock_guard<mutex> lk(g_draw_mutex); strokes = g_draw_path; }
+    if (check) {
+        double q[6], p[3], r[3];
+        getSnapshotJoints(q);
+        if (!PowerStatus.load() || !calcToolPose(q, p, r) || !allFinite(q)) {
+            setLastError("悬空诊断未运行：需已使能且反馈有效"); return false;
+        }
+        for (int i = 0; i < 6; ++i) {
+            if (fabs(q[i] - cmd.v[i]) > 0.05) {
+                setLastError("悬空诊断未运行：起点已变，请重新生成"); return false;
+            }
+        }
+        // 诊断的 XYZ 必须来自同一个快照，避免沿用 HTTP 请求时的旧 Z。
+        penZ = p[2];
+        DrawStrokePath line;
+        line.pts = {{p[0],p[1]}, {p[0],p[1]}};
+        if (cmd.check_axis == 'X') line.pts.back().first += cmd.check_mm / 1000;
+        else if (cmd.check_axis == 'Y') line.pts.back().second += cmd.check_mm / 1000;
+        else { setLastError("无效诊断方向"); return false; }
+        cout << "[绘画诊断] " << cmd.check_axis << " 单程 " << cmd.check_mm << "mm 速度 " << cmd.speed << "mm/s" << endl;
+        strokes.push_back(line);
+        reverse(line.pts.begin(), line.pts.end());
+        line.join = true;
+        strokes.push_back(line);
+    } else {
+        lock_guard<mutex> lk(g_draw_mutex);
+        strokes = g_draw_path;
+    }
     if (strokes.empty()) {
         setDrawText("还没有绘画轨迹，请先上传图片并生成轨迹。");
         setLastError("绘画被拒绝: 还没有生成轨迹");
@@ -1522,20 +1852,20 @@ static bool executeDraw(const MotionCmd& cmd) {
     }
     bool planeBad = cmd.has_plane &&
                    (!std::isfinite(cmd.plane_a) || !std::isfinite(cmd.plane_b) || !std::isfinite(cmd.plane_c) ||
-                    fabs(cmd.plane_a) > 0.05 || fabs(cmd.plane_b) > 0.05 || fabs(cmd.plane_c) > 3.0);
+                    fabs(cmd.plane_a) > 0.01 || fabs(cmd.plane_b) > 0.01 || fabs(cmd.plane_c) > 3.0);
     bool hptsBad = cmd.draw_hpts.size() > 12;
     for (size_t i = 0; i < cmd.draw_hpts.size() && !hptsBad; i++) {
         const DrawHeightPt& hp = cmd.draw_hpts[i];
         if (!std::isfinite(hp.x) || !std::isfinite(hp.y) || !std::isfinite(hp.z) ||
             fabs(hp.x) > 3.0 || fabs(hp.y) > 3.0 || hp.z < -0.5 || hp.z > 2.0) hptsBad = true;
     }
-    if (!std::isfinite(cmd.pen_down_z_m) || !std::isfinite(cmd.lift_m) || !std::isfinite(cmd.press_m) ||
+    if (!std::isfinite(penZ) || !std::isfinite(cmd.lift_m) || !std::isfinite(cmd.press_m) ||
         cmd.lift_m < 0.005 || cmd.lift_m > 0.050 || cmd.press_m < 0.0 || cmd.press_m > 0.003 || planeBad || hptsBad) {
         setDrawText("绘画参数错误: 抬笔高度须为 5~50mm、压笔深度须为 0~3mm，并填写落笔高度 Z。");
         setLastError("绘画被拒绝: 落笔高度、抬笔高度或压笔深度参数错误");
         return false;
     }
-    if (!ensurePowered()) { setDrawText("绘画失败: 伺服未上电。"); return false; }
+    if (!check && !ensurePowered()) { setDrawText("绘画失败: 伺服未上电。"); return false; }
     if (!waitIdle(30000)) {
         setDrawText("绘画被拒绝: 前一条运动还没结束。");
         setLastError("绘画被拒绝: 前一条运动还没结束");
@@ -1551,7 +1881,7 @@ static bool executeDraw(const MotionCmd& cmd) {
     // 留接触余量。没有高度点时退化为原来的固定高度/平面行为。
     auto baseZFor = [&](double x, double y) {
         return cmd.has_plane ? (cmd.plane_a * x + cmd.plane_b * y + cmd.plane_c)
-                             : cmd.pen_down_z_m;
+                             : penZ;
     };
     auto downZFor = [&](double x, double y) {
         double base = baseZFor(x, y);
@@ -1577,8 +1907,8 @@ static bool executeDraw(const MotionCmd& cmd) {
         return base - cmd.press_m;
     };
     // 诊断: 把本笔实际执行的高度方案打出来, 和真机现象对照可直接判定斜线漂移来源
-    cout << "[绘画诊断] 高度模式=" << (cmd.has_plane ? "平面" : "固定高度")
-         << " penZ=" << cmd.pen_down_z_m * 1000.0 << "mm press=" << cmd.press_m * 1000.0 << "mm"
+    cout << "[绘画诊断] 高度模式=" << (check ? "悬空往返" : cmd.has_plane ? "平面" : "固定高度")
+         << " penZ=" << penZ * 1000.0 << "mm press=" << cmd.press_m * 1000.0 << "mm"
          << " lift=" << cmd.lift_m * 1000.0 << "mm 高度点=" << cmd.draw_hpts.size() << "个";
     if (cmd.has_plane) cout << " plane[a=" << cmd.plane_a << " b=" << cmd.plane_b << " c=" << cmd.plane_c << "]";
     cout << endl;
@@ -1588,9 +1918,9 @@ static bool executeDraw(const MotionCmd& cmd) {
     setCurrentCmd("图片绘画");
     char text[256];
     snprintf(text, sizeof(text), "绘画开始: %d 笔。先抬笔，再逐笔落笔，落笔高度 %.1fmm%s。",
-             logicalStrokes, cmd.pen_down_z_m * 1000.0,
+             logicalStrokes, penZ * 1000.0,
              cmd.draw_hpts.size() >= 3 ? "，已启用纸面高度图补偿" : (cmd.has_plane ? "，已启用纸面平面补偿" : ""));
-    setDrawText(text);
+    setDrawText(check ? "悬空往返诊断预检，保持当前 Z。" : text);
 
     double q[6], xyz[3], rpy[3];
     getSnapshotJoints(q);
@@ -1612,9 +1942,7 @@ static bool executeDraw(const MotionCmd& cmd) {
             const vector<pair<double, double> >& orig = strokes[si].pts;
             vector<DrawIkPoint> ik;
             if (orig.size() < 2) { allIk.push_back(ik); continue; }
-            // 密点: 原路径点间隔约 2.5mm, 直接在关节空间插值会让 TCP 在两点间
-            // 弓起离开纸面 (实测向上走的线最明显)。先在笛卡尔空间补到 ≤0.5mm
-            // 并逐点逆解, 关节插值偏差随之降到可忽略。
+            // 密点：保留 ≤0.5mm 的预检间距，减少关节插值带来的几何偏差。
             vector<pair<double, double> > dense;
             dense.push_back(orig[0]);
             for (size_t oi = 1; oi < orig.size(); oi++) {
@@ -1646,8 +1974,8 @@ static bool executeDraw(const MotionCmd& cmd) {
                     err = sqrt(pow(c(0) - pose(0), 2) + pow(c(1) - pose(1), 2) + pow(c(2) - pose(2), 2));
                 }
                 double step = 0;
-                if (pi > 0) for (int j = 0; j < 6; j++) step = max(step, fabs(sol(j) - prevQ(j)));
-                if (!finite || err > 0.002 || step > 8.0) {
+                if (pi > 0 || check) for (int j = 0; j < 6; j++) step = max(step, fabs(sol(j) - prevQ(j)));
+                if (!finite || !poseMatches(Te, g_general_6s->rpy_2_tr(pose), 0.0001, 0.001) || step > 8.0) {
                     snprintf(preMsg, sizeof(preMsg), "绘画预检失败: 第%zu笔第%zu密点不可达或逆解跳变 (误差%.1fmm, 步进%.2f°), 已在落笔前停下",
                              si + 1, pi + 1, err * 1000.0, step);
                     preOk = false;
@@ -1672,13 +2000,14 @@ static bool executeDraw(const MotionCmd& cmd) {
     }
 
     double safeZ0 = downZFor(xyz[0], xyz[1]) + cmd.lift_m;
-    if (fabs(safeZ0 - xyz[2]) > 0.001 &&
+    if (!check && fabs(safeZ0 - xyz[2]) > 0.001 &&
         !movePoseDelta(0.0, 0.0, safeZ0 - xyz[2], speed, "绘画: 抬笔到安全高度")) {
         setDrawText("绘画停止: 抬笔失败，请检查错误信息。");
         setCurrentCmd("");
         return false;
     }
 
+    DrawTrace trace(check ? cmd.check_axis : 'D');
     bool ok = true;
     bool penIsDown = false;
     size_t failedStroke = 0;
@@ -1689,13 +2018,14 @@ static bool executeDraw(const MotionCmd& cmd) {
         if (stroke.size() < 2) continue;
         if (g_cancel_seq.load()) { ok = false; failedStroke = si; break; }
         snprintf(text, sizeof(text), "绘画中: 第 %d/%d 段，请勿移动纸张。", (int)si + 1, (int)strokes.size());
+        if (check) snprintf(text, sizeof(text), "悬空诊断 %c%c %.0f mm，%.0f mm/s", si ? '-' : '+', cmd.check_axis, cmd.check_mm, speed);
         setDrawText(text);
-        bool join = dstroke.join && si > 0 && penIsDown;
+        bool join = dstroke.join && si > 0 && (penIsDown || check);
         bool nextJoin = (si + 1 < strokes.size() && strokes[si + 1].join);
         if (join) {
             // 尖角续笔: 笔不离纸, 原地短暂停一下让速度归零再转弯, 避免直角被画圆
-            if (!sleepCancellableMs(60)) { ok = false; failedStroke = si; break; }
-        } else {
+            if (!check && !sleepCancellableMs(60)) { ok = false; failedStroke = si; break; }
+        } else if (!check) {
             double startDown = downZFor(stroke[0].first, stroke[0].second);
             double startUp = startDown + cmd.lift_m;
             snprintf(label, sizeof(label), "绘画 第%zu/%zu段 起点移动", si + 1, strokes.size());
@@ -1705,10 +2035,8 @@ static bool executeDraw(const MotionCmd& cmd) {
             penIsDown = true;
             if (!sleepCancellableMs(20)) { ok = false; failedStroke = si; break; }
         }
-        {   // 分块连续执行: nominal轨迹按100ms时间片入队, 每片前用实际快照修正跟随残差。
-            // 整笔一次开环入队时, 伺服跟随滞后会在中段累积成整条线的宏观弓起
-            // (起止速度为0所以端点无误差), 时间片修正让误差每100ms重新锚定一次。
-            vector<DrawIkPoint> ik = allIk[si];
+        {   // 使用已预检的轨迹，保留跟随监测。
+            const vector<DrawIkPoint>& ik = allIk[si];
             // 直接用全图预检得到的本段关节轨迹。真机日志证明逐段重新种子化
             // (用落笔后快照作逆解种子) 会让每段选到不同腕部分支, 跟随残差反而剧增, 故已回退。
             deque<double> traj;
@@ -1717,119 +2045,33 @@ static bool executeDraw(const MotionCmd& cmd) {
                 setLastError("绘画失败: 本笔连续轨迹生成失败");
                 ok = false; failedStroke = si; break;
             }
-            vector<double> nom(traj.begin(), traj.end());
-            size_t totalSamples = nom.size() / 6;
             double curQ[6];
             getSnapshotJoints(curQ);
             double dev0 = 0;
-            for (int j = 0; j < 6; j++) dev0 = max(dev0, fabs(nom[j] - curQ[j]));
+            for (int j = 0; j < 6; j++) dev0 = max(dev0, fabs(traj[j] - curQ[j]));
             if (dev0 > 0.3) {  // 诊断: 打印起点偏差向量, 看超阈值到底是哪个关节、方向如何
                 cout << "[绘画诊断] 第" << si + 1 << "段起点偏差 max=" << dev0 << " dev=[";
-                for (int j = 0; j < 6; j++) cout << (nom[j] - curQ[j]) << (j < 5 ? "," : "");
+                for (int j = 0; j < 6; j++) cout << (traj[j] - curQ[j]) << (j < 5 ? "," : "");
                 cout << "]" << endl;
             }
-            if (dev0 > 2.0) {
+            double landed[3], landedRpy[3];
+            if (!allFinite(curQ) || !calcToolPose(curQ, landed, landedRpy) ||
+                !std::isfinite(landed[2]) || fabs(landed[2] - downZFor(stroke[0].first, stroke[0].second)) * 1000 > DRAW_Z_LIMIT_MM) {
+                cancelPendingMotion();
+                setLastError("绘画停止: 落笔高度反馈异常或偏差超过 0.5 mm");
+                ok = false; failedStroke = si; break;
+            }
+            if (dev0 > (check ? 0.05 : 2.0)) {
+                cancelPendingMotion();
                 char msg[256];
                 snprintf(msg, sizeof(msg), "绘画停止: 本笔起点与实际位置偏差 %.2f° 过大", dev0);
                 setLastError(msg);
                 ok = false; failedStroke = si; break;
             }
             setCurrentCmd(label);
-            const size_t CHUNK = 100;              // 100ms 时间片
-            const double CORR_ALPHA = 0.005;       // 每样本向期望残差靠近的比例 (时间常数约 200ms)
-            const double CORR_CAP_DEG = 0.75;      // 期望残差每轴限幅, 防纠偏本身变成阶跃激励
-            const long baseCount = g_sample_counter.load();  // 本笔已执行样本数以此为原点
-            size_t enqueued = 0;
-            double corr[6] = {0, 0, 0, 0, 0, 0};    // 连续修正状态: 跨时间片保持, 不重置
-            double corrDes[6] = {0, 0, 0, 0, 0, 0}; // 当前期望残差(每次测量更新)
-            double maxCorrEver = 0.0;
-            double maxOffAxis[6] = {0, 0, 0, 0, 0, 0};  // 诊断: 各轴历史最大未限幅残差, 定位残差主要出在几轴
-            bool chunkOk = true;
-            while (enqueued < totalSamples) {
-                if (g_cancel_seq.load()) { chunkOk = false; break; }
-                if (enqueued > 0) {
-                    // 用单调样本计数器同步: 队列剩余量原子值在刚入队后可能还没被实时线程更新
-                    // (陈旧的0会让等待假突破, 把刚入队的块误判成已执行完), 计数器只在真实消费时递增。
-                    long executed = g_sample_counter.load() - baseCount;
-                    int waited = 0;
-                    while (executed < (long)enqueued - 40 && waited < 10000) {
-                        if (g_cancel_seq.load()) break;
-                        usleep(2000);
-                        waited += 2;
-                        executed = g_sample_counter.load() - baseCount;
-                    }
-                    if (g_cancel_seq.load()) { chunkOk = false; break; }
-                    if (waited >= 10000) {
-                        setLastError("绘画停止: 等待运动队列跟上超时");
-                        chunkOk = false; break;
-                    }
-                    long remSamples = (long)enqueued - executed;
-                    if (remSamples < 0) remSamples = 0;
-                    long execIdx = executed;
-                    if (execIdx < 0) execIdx = 0;
-                    if (execIdx >= (long)enqueued) execIdx = (long)enqueued - 1;
-                    double qa[6];
-                    getSnapshotJoints(qa);
-                    // 快照有发布时序差(≤10ms), 直接按 execIdx 对比会把正常跟随误判成大残差。
-                    // 改为在 execIdx ±250 个样本内找与 qa 最接近的标称样本, 残差只反映
-                    // 路径法向误差(真正会画偏/离纸的那部分), 切向滞后不算弓起。
-                    long winLo = execIdx - 250;
-                    if (winLo < 0) winLo = 0;
-                    long winHi = execIdx + 250;
-                    if (winHi > (long)enqueued - 1) winHi = (long)enqueued - 1;
-                    size_t bestIdx = (size_t)execIdx;
-                    double bestCost = 1e100;
-                    for (long k = winLo; k <= winHi; k++) {
-                        double cost = 0.0;
-                        for (int j = 0; j < 6; j++) {
-                            double d = qa[j] - nom[(size_t)k * 6 + j];
-                            cost += d * d;
-                        }
-                        if (cost < bestCost) { bestCost = cost; bestIdx = (size_t)k; }
-                    }
-                    double maxOff = 0.0;
-                    for (int j = 0; j < 6; j++) {
-                        double desired = qa[j] - nom[bestIdx * 6 + j];
-                        maxOff = max(maxOff, fabs(desired));
-                        maxOffAxis[j] = max(maxOffAxis[j], fabs(desired));
-                        if (desired > CORR_CAP_DEG) desired = CORR_CAP_DEG;
-                        if (desired < -CORR_CAP_DEG) desired = -CORR_CAP_DEG;
-                        corrDes[j] = desired;
-                    }
-                    if (maxOff > maxCorrEver) maxCorrEver = maxOff;
-                    if (maxOff > 0.3) {
-                        cout << "[绘画诊断] enqueued=" << enqueued << " remSamples=" << remSamples
-                             << " execIdx=" << execIdx << " bestIdx=" << bestIdx << " maxOff=" << maxOff
-                             << " qa0=" << qa[0] << " nomExec0=" << nom[(size_t)execIdx * 6]
-                             << " nomBest0=" << nom[bestIdx * 6]
-                             << " des=[";
-                        for (int j = 0; j < 6; j++) cout << corrDes[j] << (j < 5 ? "," : "");
-                        cout << "]" << endl;
-                    }
-                    if (maxOff > 2.0) {
-                        char msg[256];
-                        snprintf(msg, sizeof(msg), "绘画停止: 跟随残差过大 (最大%.2f°), 已停笔", maxOff);
-                        setLastError(msg);
-                        chunkOk = false; break;
-                    }
-                }
-                size_t chunkLen = min(CHUNK, totalSamples - enqueued);
-                deque<double> chunk;
-                for (size_t k = 0; k < chunkLen; k++) {
-                    // 连续一阶低通: corr 跨时间片保持, 每样本只向 corrDes 靠近 CORR_ALPHA,
-                    // 块边界不重置、不衰减到零, 因此命令位置和速度都连续, 不产生阶跃激励。
-                    for (int j = 0; j < 6; j++) {
-                        corr[j] += (corrDes[j] - corr[j]) * CORR_ALPHA;
-                        chunk.push_back(nom[(enqueued + k) * 6 + j] + corr[j]);
-                    }
-                }
-                enqueueTraj(chunk);
-                enqueued += chunkLen;
+            if (!streamDrawStroke(traj, si + 1, trace, check)) {
+                ok = false; failedStroke = si; break;
             }
-            if (!chunkOk) { ok = false; failedStroke = si; break; }
-            int durMs = (int)totalSamples + 10000;
-            if (!waitQueueDone(durMs)) cout << "[绘画] " << label << " 警告: 超时仍在运动中" << endl;
-            if (g_cancel_seq.load()) { ok = false; failedStroke = si; break; }
             bool settled = false;
             for (int w = 0; w < 30 && !settled; w++) {
                 double snap[6];
@@ -1840,24 +2082,30 @@ static bool executeDraw(const MotionCmd& cmd) {
                 else usleep(100000);
             }
             if (!settled) {
+                cancelPendingMotion();
                 setLastError("绘画停止: 机器人未到达本笔终点");
                 ok = false; failedStroke = si; break;
             }
             for (int j = 0; j < 6; j++) g_last_end_q[j] = ik.back().q[j];
             g_last_end_valid = true;
-            cout << "[绘画] " << label << " 跟随修正最大残差 " << maxCorrEver << "° 各轴max=[";
-            for (int j = 0; j < 6; j++) cout << maxOffAxis[j] << (j < 5 ? "," : "");
-            cout << "]" << endl;
             setCurrentCmd("图片绘画");
         }
-        if (ok && !nextJoin) {
+        if (ok && !nextJoin && !check) {
             snprintf(label, sizeof(label), "绘画 第%zu/%zu段 完成抬笔", si + 1, strokes.size());
             if (!movePoseDelta(0.0, 0.0, cmd.lift_m, speed, label)) { ok = false; failedStroke = si; break; }
             penIsDown = false;
         }
     }
+    // 保留偏差最大的样本的符号，含保护请求后的只读观察。
+    string summary;
+    if (!trace.rows.empty()) {
+        snprintf(text, sizeof(text), "已记录的 Z 偏差峰值 %+.3f mm，末次 %+.3f mm。请先下载 CSV。",trace.peakDz,trace.rows.back().dz);
+        summary = text;
+    }
     if (!ok) {
-        if (!g_cancel_seq.load()) {
+        if (check) {
+            setDrawText("悬空往返诊断中止，请核对停止原因。" + summary);
+        } else if (!g_cancel_seq.load()) {
             double qq[6], curXyz[3], curRpy[3];
             getSnapshotJoints(qq);
             if (calcToolPose(qq, curXyz, curRpy)) {
@@ -1868,13 +2116,14 @@ static bool executeDraw(const MotionCmd& cmd) {
             snprintf(text, sizeof(text), "绘画已停止在第 %zu/%zu 段，未完成全部路径。", failedStroke + 1, strokes.size());
             setDrawText(text);
         } else {
-            setDrawText("绘画已取消。");
-            setLastError("绘画已取消");
+            setDrawText("绘画已取消。" + summary);
+            lock_guard<mutex> lock(g_status_mutex);
+            if (g_robot_status.last_error.empty()) g_robot_status.last_error = "绘画已取消";
         }
         setCurrentCmd("");
         return false;
     }
-    setDrawText("绘画完成: 已画完全部笔画，笔已抬起。");
+    setDrawText(check ? "悬空往返诊断完成。" + summary : "绘画完成: 已画完全部笔画，笔已抬起。");
     cout << "[绘画] 流程完成" << endl;
     setCurrentCmd("");
     return true;
@@ -1889,13 +2138,32 @@ void motion_thread() {
             g_cmd_cv.wait(lk, [] { return !g_cmd_queue.empty(); });
             cmd = g_cmd_queue.front();
             g_cmd_queue.pop_front();
+            if (!cmd.preview) {
+                g_motion_busy.store(true);
+                g_cancel_seq.store(false);
+            }
         }
-        g_motion_busy.store(true);
+        if (cmd.preview) {
+            cmd.preview->set_value(convertTarget(cmd));
+            continue;
+        }
         setLastError("");
-        if (cmd.type != MT_PLAY) g_cancel_seq.store(false);
 
         char buf[256];
         switch (cmd.type) {
+            case MT_FK:
+            case MT_IK:
+                break;  // 预览只能经上面的只读分支处理
+            case MT_MOVEL_FROM_JOINTS:
+            case MT_MOVEJ_FROM_POSE: {
+                const Conversion target = convertTarget(cmd);
+                if (!target.error.empty()) { setLastError(target.error); break; }
+                if (cmd.type == MT_MOVEL_FROM_JOINTS)
+                    executeMoveL(target.values, true, cmd.speed, "MoveL 关节目标直线插补", cmd.v);
+                else
+                    executeMoveJ(target.values, cmd.speed, "MoveJ 位姿目标关节插补");
+                break;
+            }
             case MT_HOME: {
                 // 机械零位目标 = 示教器实测零位在本坐标系的关节角 [0,0,90,0,-90,0]
                 // (FK 验证: 姿态与示教器读数 yaw-90/pitch0/roll-180 完全一致; 全0是蜡烛标定位, 不是机械零位)
@@ -2054,19 +2322,14 @@ static bool jsonGetArray(const string& body, const char* key, double out[], int 
     string pat = string("\"") + key + "\"";
     size_t p = body.find(pat);
     if (p == string::npos) return false;
-    p = body.find('[', p);
-    if (p == string::npos) return false;
-    int n = 0;
-    const char* s = body.c_str() + p + 1;
-    while (*s && *s != ']' && n < maxn) {
-        char* end = nullptr;
-        double v = strtod(s, &end);
-        if (end == s) { s++; continue; }
-        out[n++] = v;
-        s = end;
-        while (*s == ' ' || *s == ',') s++;
+    istringstream input(body.substr(p + pat.size()));
+    char ch;
+    if (!(input >> ch) || ch != ':') return false;
+    for (int i = 0; i < maxn; ++i) {
+        if (!(input >> ch) || ch != (i ? ',' : '[') ||
+            !(input >> out[i]) || !std::isfinite(out[i])) return false;
     }
-    return n == maxn;
+    return (input >> ch) && ch == ']';
 }
 static bool jsonGetString(const string& body, const char* key, string& out) {
     string pat = string("\"") + key + "\"";
@@ -2151,6 +2414,38 @@ static bool base64Decode(const string& input, string& out) {
     return true;
 }
 
+// 预览不进入运动分支。规划线程忙时不让旧请求在队列中等待。
+static string previewResult(const string& body, MotionType type) {
+    MotionCmd c;
+    c.type = type;
+    if (!jsonGetArray(body, type == MT_FK ? "joints" : "pose", c.v, 6))
+        return errJson("请填写完整的 6 个有限数值");
+    c.preview = make_shared<promise<Conversion> >();
+    future<Conversion> reply = c.preview->get_future();
+    {
+        lock_guard<mutex> lk(g_cmd_mutex);
+        if (g_motion_busy.load() || !g_cmd_queue.empty() || g_stop_requested.load())
+            return errJson("规划线程忙，请稍后预览");
+        g_cmd_queue.push_back(c);
+    }
+    g_cmd_cv.notify_one();
+    if (reply.wait_for(chrono::seconds(1)) != future_status::ready) return errJson("预览已超时或取消");
+    Conversion result = reply.get();
+    if (!result.error.empty()) return errJson(result.error);
+    ostringstream json;
+    json.precision(14);
+    json << "{\"ok\":true,\"" << (type == MT_FK ? "pose" : "joints") << "\":[";
+    for (int i = 0; i < 6; ++i) json << (i ? "," : "") << result.values[i];
+    return json.str() + "]}";
+}
+
+static bool motionSpeed(const string& body, MotionCmd& c, double fallback, double maximum) {
+    c.speed = fallback;
+    if (body.find("\"speed\"") == string::npos) return true;
+    return jsonGetDouble(body, "speed", c.speed) && std::isfinite(c.speed)
+        && c.speed >= 1 && c.speed <= maximum;
+}
+
 // ==================== HTTP 服务 ====================
 void http_server_thread() {
     httplib::Server svr;
@@ -2167,11 +2462,23 @@ void http_server_thread() {
     svr.Get("/status", [](const httplib::Request&, httplib::Response& res) {
         RobotStatus s;
         { lock_guard<mutex> lock(g_status_mutex); s = g_robot_status; }
-        char json[3072];
+        string bus = "null", inc = "null";
+        if (s.ec_sampled && !s.is_demo) {
+            char fields[256];
+            snprintf(fields, sizeof(fields),
+                     "{\"link_up\":%s,\"responding\":%u,\"expected\":%d,\"online_mask\":%u,\"op_mask\":%u}",
+                     s.ec_link ? "true" : "false", s.ec_responding, num_, s.ec_online_mask, s.ec_op_mask);
+            bus = fields;
+            const int* v = s.actual_inc;
+            snprintf(fields, sizeof(fields), "[%d,%d,%d,%d,%d,%d]", v[0],v[1],v[2],v[3],v[4],v[5]);
+            inc = fields;
+        }
+        char json[4096];
         snprintf(json, sizeof(json),
             "{\"joints\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],"
             "\"tool_xyz\":[%.4f,%.4f,%.4f],\"tool_rpy\":[%.4f,%.4f,%.4f],"
             "\"powered\":%s,\"moving\":%s,\"busy\":%s,\"demo\":%s,"
+            "\"ethercat\":%s,\"actual_inc\":%s,"
             "\"msc_out\":%d,\"teach_count\":%d,"
             "\"vision_ready\":%s,\"vision_calibrated\":%s,\"vision_ok\":%s,\"vision_shape\":%d,"
             "\"vision_pu\":%.1f,\"vision_pv\":%.1f,\"vision_dx\":%.4f,\"vision_dy\":%.4f,\"vision_radius\":%.1f,"
@@ -2185,6 +2492,7 @@ void http_server_thread() {
             s.tool_rpy[0], s.tool_rpy[1], s.tool_rpy[2],
             s.is_powered ? "true" : "false", s.is_moving ? "true" : "false",
             s.busy ? "true" : "false", s.is_demo ? "true" : "false",
+            bus.c_str(), inc.c_str(),
             s.msc_out, s.teach_count,
             s.vision_ready ? "true" : "false", s.vision_calibrated ? "true" : "false",
             s.vision_ok ? "true" : "false", s.vision_shape,
@@ -2220,13 +2528,21 @@ void http_server_thread() {
         res.set_content(okJson("回蜡烛位命令已下发"), "application/json");
     });
 
-    // POST /movej {"joints":[6个度数],"speed":50}
+    svr.Post("/fk", [](const httplib::Request& req, httplib::Response& res) {
+        res.set_content(previewResult(req.body, MT_FK), "application/json");
+    });
+    svr.Post("/ik", [](const httplib::Request& req, httplib::Response& res) {
+        res.set_content(previewResult(req.body, MT_IK), "application/json");
+    });
+
+    // /movej 接受 joints(度) 或 pose([x,y,z,yaw,pitch,roll]，米/弧度) 二选一
     svr.Post("/movej", [](const httplib::Request& req, httplib::Response& res) {
-        MotionCmd c; c.type = MT_MOVEJ;
-        if (!jsonGetArray(req.body, "joints", c.v, 6)) {
-            res.set_content(errJson("参数错误: 需要 joints 数组(6个数字)"), "application/json"); return;
+        const bool pose = req.body.find("\"pose\"") != string::npos;
+        MotionCmd c; c.type = pose ? MT_MOVEJ_FROM_POSE : MT_MOVEJ;
+        if ((pose && req.body.find("\"joints\"") != string::npos) ||
+            !jsonGetArray(req.body, pose ? "pose" : "joints", c.v, 6) || !motionSpeed(req.body, c, 50, 100)) {
+            res.set_content(errJson("MoveJ 需要一个六维目标和 1~100 的速度百分比"), "application/json"); return;
         }
-        double sp = 50; if (jsonGetDouble(req.body, "speed", sp)) c.speed = sp;
         enqueueCmd(c);
         res.set_content(okJson("MoveJ 命令已下发"), "application/json");
     });
@@ -2236,23 +2552,32 @@ void http_server_thread() {
     // 兼容旧字段 rx/ry/rz: rx 按 yaw、ry 按 pitch、rz 按 roll 解释。
     svr.Post("/movel", [](const httplib::Request& req, httplib::Response& res) {
         MotionCmd c; c.type = MT_MOVEL;
-        double dummy;
+        if (!motionSpeed(req.body, c, 50, 3000)) {
+            res.set_content(errJson("MoveL 速度须在 1~3000 之间"), "application/json"); return;
+        }
+        if (req.body.find("\"joints\"") != string::npos) {
+            if (req.body.find("\"x\"") != string::npos || !jsonGetArray(req.body, "joints", c.v, 6)) {
+                res.set_content(errJson("MoveL 关节目标必须单独提供 6 个关节角"), "application/json"); return;
+            }
+            c.type = MT_MOVEL_FROM_JOINTS;
+            enqueueCmd(c);
+            res.set_content(okJson("MoveL 关节目标已提交"), "application/json"); return;
+        }
         if (!jsonGetDouble(req.body, "x", c.v[0]) || !jsonGetDouble(req.body, "y", c.v[1]) ||
             !jsonGetDouble(req.body, "z", c.v[2])) {
             res.set_content(errJson("参数错误: 需要 x y z (米)"), "application/json"); return;
         }
-        c.has_rpy = jsonGetDouble(req.body, "yaw", c.v[3]);
-        if (c.has_rpy) {
-            jsonGetDouble(req.body, "pitch", c.v[4]);
-            jsonGetDouble(req.body, "roll", c.v[5]);
-        } else {  // 兼容旧字段 rx/ry/rz (=yaw/pitch/roll)
-            c.has_rpy = jsonGetDouble(req.body, "rx", c.v[3]);
-            if (c.has_rpy) {
-                jsonGetDouble(req.body, "ry", c.v[4]);
-                jsonGetDouble(req.body, "rz", c.v[5]);
-            }
+        const char* keys[] = {"yaw","pitch","roll","rx","ry","rz"};
+        int mask = 0;
+        for (int i = 0; i < 6; ++i) {
+            if (req.body.find(string("\"") + keys[i] + "\"") == string::npos) continue;
+            if (!jsonGetDouble(req.body, keys[i], c.v[3 + i % 3])) { mask = -1; break; }
+            mask |= 1 << i;
         }
-        double sp = 50; if (jsonGetDouble(req.body, "speed", sp)) c.speed = sp;
+        if ((mask != 0 && mask != 7 && mask != 56) || !allFinite(c.v)) {
+            res.set_content(errJson("姿态必须完整提供三个有效角度或全部省略"), "application/json"); return;
+        }
+        c.has_rpy = mask != 0;
         enqueueCmd(c);
         res.set_content(okJson("MoveL 命令已下发 (注意大距离移动可能被安全检查拒绝)"), "application/json");
     });
@@ -2264,8 +2589,11 @@ void http_server_thread() {
         if (!jsonGetDouble(req.body, "joint", j) || !jsonGetDouble(req.body, "delta", d)) {
             res.set_content(errJson("参数错误: 需要 joint(1~6) 和 delta(度)"), "application/json"); return;
         }
+        if (!(j >= 1 && j <= 6 && floor(j) == j) || !std::isfinite(d) || fabs(d) > 10 ||
+            !motionSpeed(req.body, c, 20, 100)) {
+            res.set_content(errJson("点动需要 J1~J6，步长不超过 10°，速度 1~100"), "application/json"); return;
+        }
         c.joint = (int)j; c.v[0] = d;
-        double sp = 20; if (jsonGetDouble(req.body, "speed", sp)) c.speed = sp;
         enqueueCmd(c);
         res.set_content(okJson("Jog 命令已下发"), "application/json");
     });
@@ -2277,7 +2605,8 @@ void http_server_thread() {
         MotionCmd c; c.type = CMD_CARTJOG;
         string axis;
         double d = 0;
-        if (!jsonGetString(req.body, "axis", axis) || !jsonGetDouble(req.body, "delta", d)) {
+        if (!jsonGetString(req.body, "axis", axis) || !jsonGetDouble(req.body, "delta", d) ||
+            !std::isfinite(d) || !motionSpeed(req.body, c, 50, 3000)) {
             res.set_content(errJson("参数错误: 需要 axis 和 delta"), "application/json"); return;
         }
         int idx = (axis == "x") ? 0 : (axis == "y") ? 1 : (axis == "z") ? 2
@@ -2290,7 +2619,6 @@ void http_server_thread() {
             if (fabs(d) > 30.0) { res.set_content(errJson("笛卡尔步进被拒绝: 旋转单步限 30°"), "application/json"); return; }
             c.v[idx] = d * M_PI / 180.0;
         }
-        double sp = 50; if (jsonGetDouble(req.body, "speed", sp)) c.speed = sp;
         enqueueCmd(c);
         res.set_content(okJson("笛卡尔步进命令已下发"), "application/json");
     });
@@ -2398,6 +2726,50 @@ void http_server_thread() {
         res.set_content(content, "image/png");
     });
 
+    svr.Get("/draw/trace.csv", [](const httplib::Request&, httplib::Response& res) {
+        string csv = drawTraceCsv();
+        if (csv.empty()) {
+            res.status = 404;
+            res.set_content("暂无记录。请在诊断或绘画结束后下载。", "text/plain; charset=UTF-8");
+            return;
+        }
+        res.set_header("Content-Disposition", "attachment; filename=draw_trace.csv");
+        res.set_content(csv, "text/csv; charset=UTF-8");
+    });
+
+    // 仅响应专用的二次确认按钮，不自动使能，不使用纸面、下压或高度图设置。
+    // 独立短程路由，旧后端收到新网页的请求只会返回 404，避免误跑旧的 20mm 行程。
+    svr.Post(R"(/draw/(short-x|short-y|y-return))", [](const httplib::Request& req, httplib::Response& res) {
+        MotionCmd c;
+        c.type = MT_DRAW;
+        const bool legacy = req.path == "/draw/y-return";
+        c.check_axis = req.path == "/draw/short-x" ? 'X' : 'Y';
+        c.check_mm = legacy ? 20 : 5;
+        c.speed = legacy ? 5 : 1;
+        c.press_m = 0;
+        if (!jsonGetArray(req.body, "start_joints", c.v, 6)) {
+            res.set_content(errJson("缺少诊断起点关节角"), "application/json"); return;
+        }
+        {
+            lock_guard<mutex> lock(g_status_mutex);
+            const RobotStatus& s = g_robot_status;
+            if (!s.is_powered || s.busy || s.is_moving || !drawBusReady(s) ||
+                steadyUs() - s.sample_us > 100000) {
+                res.set_content(errJson("请检查使能、从站和静止状态"), "application/json"); return;
+            }
+            c.lift_m = 0.01; // 仅满足通用参数范围，悬空分支跳过全部升降
+        }
+        {
+            lock_guard<mutex> lk(g_cmd_mutex);
+            if (g_motion_busy.load() || !g_cmd_queue.empty() || g_stop_requested.load() || !PowerStatus.load()) {
+                res.set_content(errJson("机器人未空闲，诊断未提交"), "application/json"); return;
+            }
+            g_cmd_queue.push_back(c);
+        }
+        g_cmd_cv.notify_one();
+        res.set_content(okJson("已提交悬空往返诊断"), "application/json");
+    });
+
     // POST /draw/start {"pen_down_z_mm":288,"lift_mm":15,"speed":30,"press_mm":1.2,"plane_a":..,"plane_b":..,"plane_c":..,"height_points":[[x,y,z],...]}
     // 平面三参数与高度点可选: 有平面时按 z=a*x+b*y+c 逐点算落笔高度, 高度点>=3 时再做 IDW 残差修正; 最后减 press_mm。
     svr.Post("/draw/start", [](const httplib::Request& req, httplib::Response& res) {
@@ -2413,7 +2785,11 @@ void http_server_thread() {
         }
         double liftMm = 15; jsonGetDouble(req.body, "lift_mm", liftMm);
         double sp = 30; jsonGetDouble(req.body, "speed", sp);
-        double pressMm = 1.2; jsonGetDouble(req.body, "press_mm", pressMm);
+        double pressMm = 0.0;
+        if ((req.body.find("\"press_mm\"") != string::npos && !jsonGetDouble(req.body, "press_mm", pressMm))
+            || !std::isfinite(sp) || sp < 1 || sp > 50) {
+            res.set_content(errJson("压笔值无效或速度不在 1~50 mm/s"), "application/json"); return;
+        }
         if (!std::isfinite(liftMm) || liftMm < 5.0 || liftMm > 50.0) {
             res.set_content(errJson("参数错误: 抬笔高度须为 5~50mm"), "application/json"); return;
         }
@@ -2514,9 +2890,8 @@ void http_server_thread() {
 
     // POST /stop 停止当前运动并清空待执行队列 (示教回放也会被取消)
     svr.Post("/stop", [](const httplib::Request&, httplib::Response& res) {
-        MotionCmd c; c.type = MT_STOP;
-        enqueueCmd(c);
-        g_cancel_seq.store(true);
+        // 不排在长时间运动之后。实时线程负责清空运动库队列，HTTP 只清共享队列。
+        cancelPendingMotion();
         res.set_content(okJson("停止命令已下发"), "application/json");
     });
 
@@ -2636,15 +3011,23 @@ void http_server_thread() {
         res.set_redirect("/index.html");
     });
 
+#ifdef S5_LOCAL_DEMO
+    cout << "[HTTP] PC 本地演示 http://127.0.0.1:18089/" << endl;
+    svr.listen("127.0.0.1", 18089);
+#else
     cout << "[HTTP] Server starting on 0.0.0.0:8080 (外部可访问)" << endl;
     cout << "[HTTP] 本机访问: http://localhost:8080" << endl;
     cout << "[HTTP] 外部访问: http://<工控机IP>:8080" << endl;
     svr.listen("0.0.0.0", 8080);
+#endif
 }
 
 // ==================== 主函数 ====================
 int main(int argc, char* argv[]) {
     bool force_demo = false;
+#ifdef S5_LOCAL_DEMO
+    force_demo = true;
+#endif
     for (int i = 1; i < argc; i++)
         if (string(argv[i]) == "--demo") force_demo = true;
 
