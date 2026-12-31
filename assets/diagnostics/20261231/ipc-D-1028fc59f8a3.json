@@ -1,0 +1,64 @@
+{
+  "joints": [
+    53.774,
+    -3.595,
+    87.404,
+    6.112,
+    -89.984,
+    -1.165
+  ],
+  "tool_xyz": [
+    0.1211,
+    0.4885,
+    0.2935
+  ],
+  "tool_rpy": [
+    -0.6119,
+    0.0002,
+    -3.1402
+  ],
+  "powered": true,
+  "moving": false,
+  "busy": false,
+  "demo": false,
+  "ethercat": {
+    "link_up": true,
+    "responding": 8,
+    "expected": 8,
+    "online_mask": 255,
+    "op_mask": 255
+  },
+  "actual_inc": [
+    -20493,
+    213316,
+    230089,
+    -17316,
+    87712,
+    27913
+  ],
+  "msc_out": 0,
+  "teach_count": 0,
+  "vision_ready": false,
+  "vision_calibrated": false,
+  "vision_ok": false,
+  "vision_shape": 0,
+  "vision_pu": 0.0,
+  "vision_pv": 0.0,
+  "vision_dx": 0.0,
+  "vision_dy": 0.0,
+  "vision_radius": 0.0,
+  "vision_text": "",
+  "draw_ready": true,
+  "draw_strokes": 13,
+  "draw_points": 914,
+  "draw_gen_id": 4,
+  "draw_text": "绘画已取消。已记录的 Z 偏差峰值 +0.906 mm，末次 +0.622 mm。请先下载 CSV。",
+  "draw_trace_version": 4,
+  "draw_trace_limit": 250000,
+  "draw_trace_status": "已记录 749 条。已保存到 draw_traces/20261231-194315-ethercat-38089501718-partial-draw_trace.csv",
+  "check_max_y_mm": 80,
+  "check_revision": "37426842468",
+  "check_sample_us": 38106411719,
+  "current_cmd": "",
+  "last_error": "绘画 第4/21段 完成抬笔已取消"
+}

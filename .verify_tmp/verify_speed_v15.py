@@ -84,7 +84,9 @@ int main() {
         request(mm,true,0,speed);
 
         assert(!g_cancel_seq.load() && !g_check_active);
-        const auto &rows=g_last_trace;
+        auto snapshot=g_trace_store.latest();
+        assert(snapshot);
+        const auto &rows=snapshot->rows;
         assert(rows.size()>200.*mm/speed && rows.size()<200.*mm/speed+200);
         assert(rows.front().k<=10 && rows.front().stroke==1 && rows.back().stroke==2);
         double peak=0,y0=rows.front().ref[1];
@@ -98,8 +100,9 @@ int main() {
             assert(fabs(r.ref[2]-rows.front().ref[2])<.001);
             peak=max(peak,fabs(r.dz));
         }
-        string filename;
-        string csv=drawTraceCsv(&filename);
+        string filename=snapshot->filename(),csv;
+        size_t next=0;
+        while(next<rows.size()) csv+=snapshot->chunk(next);
         ostringstream expected;
         expected<<"draw_trace_Y_"<<mm<<"mm_"<<speed<<"mmps.csv";
         assert(filename==expected.str());
@@ -134,4 +137,5 @@ int main() {
     puts("PASS one-time preview, stop invalidation and stale feedback");
 }
 """
-Path('.verify_tmp/v15_offline.cpp').write_bytes(src.encode())
+if __name__ == '__main__':
+    Path('.verify_tmp/v15_offline.cpp').write_bytes(src.encode())

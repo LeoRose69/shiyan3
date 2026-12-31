@@ -147,12 +147,17 @@ static void injectZFault(const deque<double>& draw, double mm, bool hold) {
     }
     publish.join();
     assert(g_cancel_seq.load() && g_stop_requested.load() && g_pending_traj.empty());
-    const auto &rows=g_last_trace;
+    auto snapshot=g_trace_store.latest();
+    assert(snapshot);
+    const auto &rows=snapshot->rows;
     assert(rows.size()>5 && (!hold || string(rows.front().phase)=="move"));
     const auto &trip=rows[hold?1:0];
     assert(string(trip.phase)=="trip" && fabs(trip.dz-mm)<1e-5);
     assert(fabs(rows.back().dz)<1e-5 && string(rows.back().phase)=="after_stop");
-    assert(drawTraceCsv().find(mm>0?",10.0000000,":",-10.0000000,")!=string::npos);
+    size_t next=0;
+    string csv;
+    while (next<rows.size()) csv+=snapshot->chunk(next);
+    assert(csv.find(mm>0?",10.0000000,":",-10.0000000,")!=string::npos);
     printf("PASS trip %+.3f mm, hold=%d, after-stop 10 mm magnitude retained, no requeue\n",mm,hold);
 }
 int main() {

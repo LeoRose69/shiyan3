@@ -868,9 +868,11 @@
               </div>
               <div id="axisCheckPlan" role="status" style="margin:6px 0">预览不会运动。执行前请核对方向及起点。</div>
               <button id="runAxisCheck" class="btn-sm btn-amber" disabled onclick="runAxisCheck()">执行悬空往返</button>
-              <p>结束后先 <a style="color:#93c5fd" href="/draw/trace.csv" target="_blank" rel="noopener">下载最近一次记录 CSV</a>，再核对笔尖变化。悬空测试最多 20,000 条，正常绘画保留末尾 2,000 条。新记录会替换上一次。</p>
             </details>
             <div style="font-size:12px;color:var(--muted);line-height:1.5;">
+              <div><a style="color:#93c5fd" href="/draw/trace.csv" target="_blank" rel="noopener">下载最近一次记录 CSV</a> · 结束或取消后可下载</div>
+              <div id="drawTraceHint">新一轮会替换网页记录，请先下载。</div>
+              <div id="drawTraceState" role="status" style="color:#fcd34d;overflow-wrap:anywhere"></div>
               <div>状态: <span id="drawStatus" style="color:#93c5fd;">--</span></div>
               <div>笔画数: <span id="drawStrokes" style="color:#34d399;">--</span> | 点数: <span id="drawPoints" style="color:#34d399;">--</span></div>
             </div>

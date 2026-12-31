@@ -52,6 +52,7 @@
 #include "general_6s.h"   // 运动学/插补库
 #include "vision_detect.h" // 末端相机识别（无相机编译时为演示桩）
 #include "axis.h"
+#include "draw_trace.h"
 #include <ecrt.h>         // IgH EtherCAT Master 头文件
 
 using namespace std;
@@ -1716,15 +1717,6 @@ static bool drawBusReady(const RobotStatus& s) {
                          s.ec_online_mask == 255 && s.ec_op_mask == 255);
 }
 
-struct DrawReading {
-    long long us;
-    long k;
-    size_t stroke;
-    const char* phase;
-    double command[6], feedback[6], ref[3], actual[3], dz, maxJoint;
-    double axisZ[6]; // 只替换一个轴，估算其对模型 Z 的影响，不是故障判定
-};
-
 static DrawReading drawSnapshot(long base, size_t stroke, bool& ready) {
     DrawReading r = {};
     r.stroke = stroke;
@@ -1754,30 +1746,23 @@ static bool compareDrawSample(DrawReading& r, const deque<double>& traj) {
     return true;
 }
 
-// 仅规划线程记录。HTTP 只读已完成的结果，不在 1 kHz 线程写文件或做额外正解。
-static mutex g_trace_mutex;
-static deque<DrawReading> g_last_trace;
-struct TraceInfo {
-    char mode;
-    double speedMmS, distanceMm;
-};
-static TraceInfo g_trace_info = {};
+// 一轮采集结束后以只读快照交给下载和归档线程。1 kHz 线程不做文件操作。
+static drawlog::Store g_trace_store;
 struct DrawTrace {
-    const char mode;
-    const double speedMmS, distanceMm;
+    const shared_ptr<drawlog::Record> data;
+    const deque<DrawReading>& rows;
+    const bool& truncated;
     double peakDz = 0;
     double legPeak[2] = {}, legEnd[2] = {};
-    bool seen[2] = {}, truncated = false;
-    deque<DrawReading> rows;
+    bool seen[2] = {};
     explicit DrawTrace(char m, double speed = 0, double distance = 0)
-        : mode(m), speedMmS(speed), distanceMm(distance) {
-        lock_guard<mutex> lk(g_trace_mutex);
-        g_last_trace.clear();
+        : data(make_shared<drawlog::Record>(m,speed,distance,g_demo_mode.load())),
+          rows(data->rows), truncated(data->truncated) {
+        g_trace_store.begin();
     }
+    DrawTrace(const DrawTrace&) = delete;
     ~DrawTrace() {
-        lock_guard<mutex> lk(g_trace_mutex);
-        g_trace_info = {mode, speedMmS, distanceMm};
-        g_last_trace.swap(rows);
+        g_trace_store.publish(data);
     }
     void record(DrawReading& r, const char* phase, bool print) {
         r.phase = phase;
@@ -1789,18 +1774,13 @@ struct DrawTrace {
             r.axisZ[j] = calcToolPose(mixed,xyz,rpy) ? xyz[2]*1000 - r.ref[2] : NAN;
             mixed[j] = r.command[j];
         }
-        if (mode != 'D' && r.stroke >= 1 && r.stroke <= 2) {
+        if (data->mode != 'D' && r.stroke >= 1 && r.stroke <= 2) {
             size_t leg = r.stroke - 1;
             seen[leg] = true;
             legEnd[leg] = r.dz;
             if (fabs(r.dz) > fabs(legPeak[leg])) legPeak[leg] = r.dz;
         }
-        // 80 mm 往返约 16134 条，另留停机观察余量。整幅绘画保留原有尾部窗口。
-        if (rows.size() >= (mode == 'D' ? 2000u : 20000u)) {
-            rows.pop_front();
-            truncated = true;
-        }
-        rows.push_back(r);
+        data->append(r);
         if (print) {
             printf("[DrawYZ] stroke=%zu k=%ld Ycmd=%.3f Zcmd=%.4f Yfb=%.3f Zfb=%.4f dZ=%+.4f mm Xcmd=%.3f Xfb=%.3f phase=%s\n",
                    r.stroke,r.k,r.ref[1],r.ref[2],r.actual[1],r.actual[2],r.dz,r.ref[0],r.actual[0],phase);
@@ -1808,44 +1788,23 @@ struct DrawTrace {
     }
 };
 
-static string drawTraceCsv(string* filename = nullptr) {
-    deque<DrawReading> rows;
-    TraceInfo info;
-    {
-        lock_guard<mutex> lk(g_trace_mutex);
-        if (g_last_trace.empty()) return "";
-        info = g_trace_info;
-        rows = g_last_trace;
+static void serveDrawTrace(httplib::Response& res) {
+    auto data = g_trace_store.latest();
+    if (!data) {
+        res.status = 404;
+        res.set_content("暂无记录。请在诊断或绘画结束后下载。", "text/plain; charset=UTF-8");
+        return;
     }
-    const char mode = info.mode;
-    const bool check = mode == 'X' || mode == 'Y';
-    if (filename) {
-        ostringstream name;
-        name << "draw_trace";
-        if (check) name << '_' << mode << '_' << info.distanceMm << "mm_" << info.speedMmS << "mmps";
-        *filename = name.str() + ".csv";
-    }
-    ostringstream out;
-    out << "mode,t_ms,stroke,k,phase,Xcmd_mm,Ycmd_mm,Zcmd_mm,Xfb_mm,Yfb_mm,Zfb_mm,dZ_mm";
-    for (const char* key : {"qcmd_deg_","qfb_deg_","single_axis_dZ_mm_"})
-        for (int j = 1; j <= 6; ++j) out << "," << key << j;
-    out << ",source";
-    if (check) out << ",requested_speed_mm_s,check_distance_mm";
-    out << '\n' << fixed << setprecision(7);
-    const char* source = g_demo_mode.load() ? "demo" : "ethercat";
-    for (const DrawReading& r : rows) {
-        out << mode << ',' << (r.us-rows.front().us)/1000.0 << ',' << r.stroke << ',' << r.k << ',' << r.phase;
-        for (double x : r.ref) out << ',' << x;
-        for (double x : r.actual) out << ',' << x;
-        out << ',' << r.dz;
-        for (double q : r.command) out << ',' << q;
-        for (double q : r.feedback) out << ',' << q;
-        for (double z : r.axisZ) out << ',' << z;
-        out << ',' << source;
-        if (check) out << ',' << info.speedMmS << ',' << info.distanceMm;
-        out << '\n';
-    }
-    return out.str();
+    res.set_header("Content-Disposition", "attachment; filename=" + data->filename());
+    res.set_header("Cache-Control", "no-store");
+    size_t next = 0;
+    res.set_chunked_content_provider("text/csv; charset=UTF-8",
+        [data,next](size_t, httplib::DataSink& sink) mutable {
+            const string block = data->chunk(next);
+            if (!sink.write(block.data(),block.size())) return false;
+            if (next == data->rows.size()) sink.done();
+            return true;
+        });
 }
 
 // 已经请求清队列，后续只读反馈。使用最终已消费的样本作参考，不能假定按下停止就瞬时到位。
@@ -2305,6 +2264,7 @@ static bool executeDraw(const MotionCmd& cmd) {
         setCurrentCmd("");
         return false;
     }
+    trace.data->completed = true;
     setDrawText(check ? "悬空往返诊断完成。" + summary : "绘画完成: 已画完全部笔画，笔已抬起。");
     cout << "[绘画] 流程完成" << endl;
     setCurrentCmd("");
@@ -2664,7 +2624,7 @@ void http_server_thread(bool localDemo) {
             snprintf(fields, sizeof(fields), "[%d,%d,%d,%d,%d,%d]", v[0],v[1],v[2],v[3],v[4],v[5]);
             inc = fields;
         }
-        char json[4096];
+        char json[4608];
         snprintf(json, sizeof(json),
             "{\"joints\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],"
             "\"tool_xyz\":[%.4f,%.4f,%.4f],\"tool_rpy\":[%.4f,%.4f,%.4f],"
@@ -2675,7 +2635,7 @@ void http_server_thread(bool localDemo) {
             "\"vision_pu\":%.1f,\"vision_pv\":%.1f,\"vision_dx\":%.4f,\"vision_dy\":%.4f,\"vision_radius\":%.1f,"
             "\"vision_text\":\"%s\","
             "\"draw_ready\":%s,\"draw_strokes\":%d,\"draw_points\":%d,\"draw_gen_id\":%d,"
-            "\"draw_text\":\"%s\",\"draw_trace_version\":4,"
+            "\"draw_text\":\"%s\",\"draw_trace_version\":4,\"draw_trace_limit\":%zu,\"draw_trace_status\":\"%s\","
             "\"check_max_y_mm\":80,\"check_revision\":\"%lld\",\"check_sample_us\":%lld,"
             "\"current_cmd\":\"%s\",\"last_error\":\"%s\"}",
             s.joint_angles[0], s.joint_angles[1], s.joint_angles[2],
@@ -2691,7 +2651,8 @@ void http_server_thread(bool localDemo) {
             s.vision_pu, s.vision_pv, s.vision_dx, s.vision_dy, s.vision_radius,
             jsonEscape(s.vision_text).c_str(),
             s.draw_ready ? "true" : "false", s.draw_strokes, s.draw_points, s.draw_gen_id,
-            jsonEscape(s.draw_text).c_str(), revision, s.sample_us,
+            jsonEscape(s.draw_text).c_str(), drawlog::drawingLimit,
+            jsonEscape(g_trace_store.status()).c_str(), revision, s.sample_us,
             jsonEscape(s.current_cmd).c_str(), jsonEscape(s.last_error).c_str());
         res.set_content(json, "application/json");
     });
@@ -2930,16 +2891,7 @@ void http_server_thread(bool localDemo) {
     });
 
     svr.Get("/draw/trace.csv", [](const httplib::Request&, httplib::Response& res) {
-        string filename;
-        string csv = drawTraceCsv(&filename);
-        if (csv.empty()) {
-            res.status = 404;
-            res.set_content("暂无记录。请在诊断或绘画结束后下载。", "text/plain; charset=UTF-8");
-            return;
-        }
-        res.set_header("Content-Disposition", "attachment; filename=" + filename);
-        res.set_header("Cache-Control", "no-store");
-        res.set_content(csv, "text/csv; charset=UTF-8");
+        serveDrawTrace(res);
     });
 
     // 旧页面不能触发新试验，旧后端也没有这些新路由。
@@ -3289,6 +3241,8 @@ int main(int argc, char* argv[]) {
 
     // 2. 示教点读盘 (上次记录的点开机自动恢复)
     loadTeachPoints();
+
+    g_trace_store.start();  // 先启动普通优先级的归档线程
 
     // 3. EtherCAT: 失败就自动进演示模式 (网页照常能开, 关节是模拟动画)
     if (localDemo || force_demo) {

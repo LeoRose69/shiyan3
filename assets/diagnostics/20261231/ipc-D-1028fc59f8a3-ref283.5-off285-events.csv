@@ -1,0 +1,2 @@
+interval,stroke,start_ms,end_ms,span_ms,samples,peak_relative_mm,peak_Xfb_mm,peak_Yfb_mm,command_length_mm
+above_1mm,4,11929.996,14250.004,2320.008,233,1.4059712000000104,120.9765027,480.5705472,22.01466

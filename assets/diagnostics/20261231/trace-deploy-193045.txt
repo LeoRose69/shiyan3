@@ -1,0 +1,103 @@
+HOST yq2-pc
+2026-12-31T19:30:04+08:00
+5.15.129-rt67-intel-ese-standard-lts-rt
+文件系统        大小  已用  可用 已用% 挂载点
+/dev/sda2       117G   98G   13G   89% /
+current web_robot.out 2026-12-31 18:46:14.865819686 +0800 1033440 bytes
+8bb0d2a95ffa672870265a917395a50a23436cbee56761015c95cecc1fa8bead  web_robot.out
+ 0x0000000000000001 (NEEDED)             共享库：[libethercat.so.1]
+197f7fac51811d4e3a1413ddb9b46c01fb5cb802baed08507c5d681bb999e478  web_control.cpp
+Current source checks
+1713:static const double DRAW_Z_LIMIT_MM = 0.5;
+1910:            if (r.maxJoint > 2.0 || missedEnd) {
+web_robot.out: 成功
+web_control.cpp: 成功
+web/index.html: 成功
+web/app.js: 成功
+web_control.cpp owner=seuauto mode=755 bytes=162164
+web_robot.out owner=seuauto mode=775 bytes=1033440
+web/index.html owner=seuauto mode=755 bytes=32013
+web/app.js owner=seuauto mode=755 bytes=46677
+/usr/bin/g++
+/usr/bin/python3
+/usr/bin/ss
+/usr/bin/readelf
+11.4.0
+ 0x0000000000000001 (NEEDED)             共享库：[libethercat.so.1]
+BACKUP_DIR=/home/seuauto/桌面/shiyan3/.s5-update-fCqdNGd6
+web_robot.out: 成功
+web_control.cpp: 成功
+web/index.html: 成功
+web/app.js: 成功
+PASS prior files backed up
+draw_trace_edits.json: 成功
+draw_trace.h: 成功
+web/index.html: 成功
+web/app.js: 成功
+PASS recording-only changes, motion and stop conditions unchanged
+axis.cpp: 成功
+axis.h: 成功
+general_6s_new.cpp: 成功
+general_6s.h: 成功
+roscomm.cpp: 成功
+roscomm.h: 成功
+vision_detect.cpp: 成功
+vision_detect.h: 成功
+ecrt.h: 成功
+httplib.h: 成功
+START native build
+HAVE_VISION=0 previous executable has no MVS dependency
+ 0x0000000000000001 (NEEDED)             共享库：[libethercat.so.1]
+START isolated demo test
+LOOPBACK_ONLY LISTEN 0      128    127.0.0.1:18089 0.0.0.0:* users:(("web_robot.out",pid=68552,fd=3))
+PASS v15, empty trace, unpowered guard
+PASS missing or unsupported speed, legacy body
+PASS mixed versions, stale start, wrong source, expiry, direction, distance and whitelist guards
+PASS completed archive and download 已记录 636 条。已保存到 draw_traces/20261231-193044-demo-37347858790-complete-draw_trace_Y_5mm_2mmps.csv
+PASS y 5 speed 2 s 6.3499989999999995 rows 636 travel_mm 4.99927 peak_dZ_mm 0.0058587
+PASS simulated cancel, distinct archives, power off
+PASS demo terminated
+PASS all isolated checks; rechecking originals
+web_robot.out: 成功
+web_control.cpp: 成功
+web/index.html: 成功
+web/app.js: 成功
+axis.cpp: 成功
+axis.h: 成功
+general_6s_new.cpp: 成功
+general_6s.h: 成功
+roscomm.cpp: 成功
+roscomm.h: 成功
+vision_detect.cpp: 成功
+vision_detect.h: 成功
+ecrt.h: 成功
+httplib.h: 成功
+draw_path.csv: 成功
+web_control.cpp: 成功
+draw_trace.h: 成功
+web_robot.out: 成功
+web/index.html: 成功
+web/app.js: 成功
+d0093ba0c34c5e33a2e6be8912af8def4a03c319010afc629517c18876f7817a  web_control.cpp
+539eea6f22b499364fd3a61d1c673e7da9937bcb43af21d9753e8d5d4b924cb7  web_robot.out
+8b073d16038c7da83f5c7a34f5615fa4ccfaaddf37707b8ee3f441bae45e771c  web/index.html
+d547acb060b4b84aa7ff8d88e6c41437d8ba66e1e452975281901a62fd0bb8b7  web/app.js
+web_control.cpp: 成功
+web_robot.out: 成功
+web/index.html: 成功
+web/app.js: 成功
+axis.cpp: 成功
+axis.h: 成功
+general_6s_new.cpp: 成功
+general_6s.h: 成功
+roscomm.cpp: 成功
+roscomm.h: 成功
+vision_detect.cpp: 成功
+vision_detect.h: 成功
+ecrt.h: 成功
+httplib.h: 成功
+draw_path.csv: 成功
+文件系统        大小  已用  可用 已用% 挂载点
+/dev/sda2       117G   98G   13G   89% /
+2026-12-31T19:30:45+08:00
+DEPLOY_VERIFIED

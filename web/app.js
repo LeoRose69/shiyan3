@@ -709,6 +709,14 @@ function updateStatus(data) {
     const dStatus = document.getElementById('drawStatus');
     const dStrokes = document.getElementById('drawStrokes');
     const dPoints = document.getElementById('drawPoints');
+    const traceHint = document.getElementById('drawTraceHint');
+    const traceState = document.getElementById('drawTraceState');
+    if (traceHint) traceHint.textContent = data.draw_trace_limit
+      ? `绘画最多 ${data.draw_trace_limit.toLocaleString('zh-CN')} 条笔内记录，悬空最多 20,000 条。每轮在后端单独归档，超限仅保留末尾。`
+      : '当前后端未报告自动归档能力，请在下一轮开始前下载 CSV。';
+    if (traceState && traceState.textContent !== (data.draw_trace_status || '')) {
+      traceState.textContent = data.draw_trace_status || '';
+    }
     if (dStatus) dStatus.textContent = data.draw_text || '就绪';
     if (dStrokes) dStrokes.textContent = data.draw_strokes || '--';
     if (dPoints) dPoints.textContent = data.draw_points || '--';
