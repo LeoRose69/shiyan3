@@ -834,13 +834,41 @@
 
             <details style="font-size:13px;line-height:1.65">
               <summary style="cursor:pointer;color:#93c5fd">X / Y 漂移排查 · 悬空往返</summary>
-              <p>选择一个方向。单程 5 mm，速度 1 mm/s，目标 Z 和姿态保持不变。到端点观察 0.5 秒，检查通过才返回。</p>
-              <p style="color:#fbbf24">不会自动抬笔。先卸笔或充分悬空，核对示教器、急停和全程净空，确保周围无人。超限后不再自动移动。</p>
-              <button class="btn-sm" onclick="previewAxisCheck('X')">预览 +X 往返</button>
-              <button class="btn-sm" onclick="previewAxisCheck('Y')">预览 +Y 往返</button>
+              <div style="margin:8px 0 12px;padding:10px;border:1px solid #334155;border-radius:8px;font-variant-numeric:tabular-nums">
+                <strong>法兰 Z 观察 · 只读</strong>
+                <div id="zWatchNow">等待位置反馈</div>
+                <div id="zWatchRange" style="color:#93c5fd">设定基准后显示相对高度和上下峰值。</div>
+                <div id="zWatchState" style="color:var(--muted)">约每 0.1 秒采样，可能漏掉短时峰值。数值不代表笔尖间隙。</div>
+                <button type="button" class="btn-sm" onclick="startZWatch()">以当前 Z 为基准</button>
+                <button type="button" class="btn-sm" id="freezeZWatch" onclick="freezeZWatch()" disabled>冻结读数（不停止机械臂）</button>
+              </div>
+              <p>保持当前法兰 Z 和姿态，原路往返。两端各观察 0.5 秒，去程检查通过才返回。比较速度时保持相同起点、姿态和单程距离。</p>
+              <p style="color:#fbbf24">不会先抬笔。卸笔或充分悬空，检查示教器、硬件急停、全程净空和停止距离，确保周围无人。异常立即停机。</p>
+              <div id="axisCheckStage" style="color:#93c5fd" role="status">等待配套后端</div>
+              <div>
+                <label for="axisSpeed">悬空速度（X、Y 共用）</label>
+                <select id="axisSpeed" onchange="clearAxisCheck()" autocomplete="off" style="padding:6px;margin:6px 0" disabled>
+                  <option value="1" selected>1 mm/s</option>
+                  <option value="1.25">1.25 mm/s</option>
+                  <option value="1.5">1.5 mm/s</option>
+                  <option value="2">2 mm/s</option>
+                </select>
+              </div>
+              <label for="axisDistance">Y 单程距离</label>
+              <select id="axisDistance" onchange="clearAxisCheck()" style="padding:6px;margin:6px 0" disabled>
+                <option value="5">5 mm</option>
+                <option value="10">10 mm</option>
+                <option value="20">20 mm</option>
+                <option value="40">40 mm</option>
+                <option value="80">80 mm</option>
+              </select>
+              <div>
+                <button class="btn-sm" onclick="previewAxisCheck('Y')">预览 +Y 往返</button>
+                <button class="btn-sm" onclick="previewAxisCheck('X')">预览 +X 对照 5 mm</button>
+              </div>
               <div id="axisCheckPlan" role="status" style="margin:6px 0">预览不会运动。执行前请核对方向及起点。</div>
               <button id="runAxisCheck" class="btn-sm btn-amber" disabled onclick="runAxisCheck()">执行悬空往返</button>
-              <p>结束后请先 <a style="color:#93c5fd" href="/draw/trace.csv" target="_blank" rel="noopener">下载最近一次记录 CSV</a>。下次绘画或诊断会替换记录，最多保留末尾 2000 条。</p>
+              <p>结束后先 <a style="color:#93c5fd" href="/draw/trace.csv" target="_blank" rel="noopener">下载最近一次记录 CSV</a>，再核对笔尖变化。悬空测试最多 20,000 条，正常绘画保留末尾 2,000 条。新记录会替换上一次。</p>
             </details>
             <div style="font-size:12px;color:var(--muted);line-height:1.5;">
               <div>状态: <span id="drawStatus" style="color:#93c5fd;">--</span></div>
@@ -853,6 +881,6 @@
     </div>
   </div>
 
-<script src="app.js?v=11"></script>
+<script src="app.js?v=15"></script>
 </body>
 </html>

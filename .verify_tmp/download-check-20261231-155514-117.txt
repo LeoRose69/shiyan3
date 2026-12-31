@@ -1,0 +1,2 @@
+{"name":"下载/draw_trace (3).csv","mtime":"2026-12-31T15:32:42.642562+08:00","bytes":348336,"sha256":"f4be07d08f72463e844f40786862be330350b8de135ba224dc851b8c8f0787b4","rows":1133,"axes":["X"],"source":["ethercat"],"phases":["hold","move"]}
+END_S5_TRACES

@@ -1,0 +1,63 @@
+axis=X joint delta deg: -0.46298 +0.19432 -0.20079 +0.00647 +0.00000 -0.46298
+axis=X speed=1 nominal=0.0000063 delay100=0.0000063 delay100J2extra50=0.01715 mm
+axis=X speed=5 nominal=0.0000063 delay100=0.0000063 delay100J2extra50=0.08544 mm
+axis=Y joint delta deg: +0.33848 +0.70138 -0.72883 +0.02745 +0.00000 +0.33848
+axis=Y speed=1 nominal=0.0000798 delay100=0.0000798 delay100J2extra50=0.06155 mm
+axis=Y speed=5 nominal=0.0000798 delay100=0.0000798 delay100J2extra50=0.30711 mm
+display<         0.2**********************************************
++1Y draw N=3032 endY=517.00000 nominalMaxZ=0.0000792 incMaxZ=0.0058639 mm
+
++1Y MoveL N=4318 endY=517.00000 nominalMaxZ=0.0000000 incMaxZ=0.0058681 mm
+extraDelayAxis=0 nom  cmdEnd=-0.00059  cmdMax=0.00586  simulatedFeedbackMax=0.00586 mm
+extraDelayAxis=0 old  cmdEnd=+0.00887  cmdMax=0.01743  simulatedFeedbackMax=0.01743 mm
+extraDelayAxis=1 nom  cmdEnd=-0.00059  cmdMax=0.00586  simulatedFeedbackMax=0.00586 mm
+extraDelayAxis=1 old  cmdEnd=-0.00961  cmdMax=0.01751  simulatedFeedbackMax=0.01751 mm
+extraDelayAxis=2 nom  cmdEnd=-0.00059  cmdMax=0.00586  simulatedFeedbackMax=0.18668 mm
+extraDelayAxis=2 old  cmdEnd=+1.60632  cmdMax=1.60657  simulatedFeedbackMax=1.66037 mm
+extraDelayAxis=3 nom  cmdEnd=-0.00059  cmdMax=0.00586  simulatedFeedbackMax=0.18473 mm
+extraDelayAxis=3 old  cmdEnd=-1.49212  cmdMax=1.49802  simulatedFeedbackMax=1.55477 mm
+extraDelayAxis=4 nom  cmdEnd=-0.00059  cmdMax=0.00586  simulatedFeedbackMax=0.01659 mm
+extraDelayAxis=4 old  cmdEnd=-0.04616  cmdMax=0.05229  simulatedFeedbackMax=0.05301 mm
+extraDelayAxis=5 nom  cmdEnd=-0.00059  cmdMax=0.00586  simulatedFeedbackMax=0.00586 mm
+extraDelayAxis=5 old  cmdEnd=+0.00887  cmdMax=0.01743  simulatedFeedbackMax=0.01743 mm
+extraDelayAxis=6 nom  cmdEnd=-0.00059  cmdMax=0.00586  simulatedFeedbackMax=0.00586 mm
+extraDelayAxis=6 old  cmdEnd=-0.00961  cmdMax=0.01751  simulatedFeedbackMax=0.01751 mm
+[运动] 错误: 绘画已请求停止: 第1段 跟随偏差越限，轴偏差峰值 0.093°，Y 437.00 mm，目标Z 288.000 mm，反馈Z 288.502 mm，偏差 +0.502 mm
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=288.5020 dZ=+0.5020 mm Xcmd=140.000 Xfb=140.000 phase=trip
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=298.0000 dZ=+10.0000 mm Xcmd=140.000 Xfb=140.000 phase=after_stop
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=288.0000 dZ=+0.0000 mm Xcmd=140.000 Xfb=140.000 phase=after_stop
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=288.0000 dZ=+0.0000 mm Xcmd=140.000 Xfb=140.000 phase=after_stop
+[DrawYZ] stop observation=339.7ms maxAbsDZ=10.0000mm lastDZ=+0.0000mm
+PASS trip +0.502 mm, hold=0, after-stop 10 mm magnitude retained, no requeue
+[运动] 错误: 绘画已请求停止: 第1段 跟随偏差越限，轴偏差峰值 0.105°，Y 437.00 mm，目标Z 288.000 mm，反馈Z 287.433 mm，偏差 -0.567 mm
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=287.4330 dZ=-0.5670 mm Xcmd=140.000 Xfb=140.000 phase=trip
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=278.0000 dZ=-10.0000 mm Xcmd=140.000 Xfb=140.000 phase=after_stop
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=288.0000 dZ=+0.0000 mm Xcmd=140.000 Xfb=140.000 phase=after_stop
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=288.0000 dZ=+0.0000 mm Xcmd=140.000 Xfb=140.000 phase=after_stop
+[DrawYZ] stop observation=358.5ms maxAbsDZ=10.0000mm lastDZ=+0.0000mm
+PASS trip -0.567 mm, hold=0, after-stop 10 mm magnitude retained, no requeue
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=288.0000 dZ=+0.0000 mm Xcmd=140.000 Xfb=140.000 phase=move
+[运动] 错误: 绘画已请求停止: 第1段 跟随偏差越限，轴偏差峰值 0.149°，Y 437.00 mm，目标Z 288.000 mm，反馈Z 288.800 mm，偏差 +0.800 mm
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=288.8000 dZ=+0.8000 mm Xcmd=140.000 Xfb=140.000 phase=trip
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=298.0000 dZ=+10.0000 mm Xcmd=140.000 Xfb=140.000 phase=after_stop
+[DrawYZ] stroke=1 k=1 Ycmd=437.000 Zcmd=288.0000 Yfb=437.000 Zfb=288.0000 dZ=+0.0000 mm Xcmd=140.000 Xfb=140.000 phase=after_stop
+[DrawYZ] stop observation=315.4ms maxAbsDZ=10.0000mm lastDZ=+0.0000mm
+PASS trip +0.800 mm, hold=1, after-stop 10 mm magnitude retained, no requeue
+display<         0.2**********************************************
+-1Y draw N=3032 endY=437.00000 nominalMaxZ=0.0000792 incMaxZ=0.0058555 mm
+
+-1Y MoveL N=4318 endY=437.00000 nominalMaxZ=0.0000000 incMaxZ=0.0058681 mm
+extraDelayAxis=0 nom  cmdEnd=-0.00020  cmdMax=0.00586  simulatedFeedbackMax=0.00586 mm
+extraDelayAxis=0 old  cmdEnd=+0.00731  cmdMax=0.01499  simulatedFeedbackMax=0.01499 mm
+extraDelayAxis=1 nom  cmdEnd=-0.00020  cmdMax=0.00586  simulatedFeedbackMax=0.00586 mm
+extraDelayAxis=1 old  cmdEnd=+0.00018  cmdMax=0.01227  simulatedFeedbackMax=0.01227 mm
+extraDelayAxis=2 nom  cmdEnd=-0.00020  cmdMax=0.00586  simulatedFeedbackMax=0.18490 mm
+extraDelayAxis=2 old  cmdEnd=-1.41237  cmdMax=1.41737  simulatedFeedbackMax=1.47390 mm
+extraDelayAxis=3 nom  cmdEnd=-0.00020  cmdMax=0.00586  simulatedFeedbackMax=0.18646 mm
+extraDelayAxis=3 old  cmdEnd=+1.42194  cmdMax=1.42374  simulatedFeedbackMax=1.46957 mm
+extraDelayAxis=4 nom  cmdEnd=-0.00020  cmdMax=0.00586  simulatedFeedbackMax=0.01959 mm
+extraDelayAxis=4 old  cmdEnd=+0.07146  cmdMax=0.07326  simulatedFeedbackMax=0.07506 mm
+extraDelayAxis=5 nom  cmdEnd=-0.00020  cmdMax=0.00586  simulatedFeedbackMax=0.00586 mm
+extraDelayAxis=5 old  cmdEnd=+0.00731  cmdMax=0.01499  simulatedFeedbackMax=0.01499 mm
+extraDelayAxis=6 nom  cmdEnd=-0.00020  cmdMax=0.00586  simulatedFeedbackMax=0.00586 mm
+extraDelayAxis=6 old  cmdEnd=+0.00018  cmdMax=0.01227  simulatedFeedbackMax=0.01227 mm

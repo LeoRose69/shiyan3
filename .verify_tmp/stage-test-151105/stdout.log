@@ -1,0 +1,135 @@
+=== 机器人网页控制系统 v0.2 ===
+[演示] 已用 --demo 启动: 不连机械臂, 仅模拟
+[相机] 已就绪, 标定状态: 已标定
+[HTTP] 静态文件目录: ./web/
+[HTTP] 本地演示 http://127.0.0.1:18237/
+[演示] 模拟上电完成
+[运动] MoveJ 关节运动 轨迹: 点数=4028 峰值单步=0.0443998°/ms
+[运动] MoveJ 关节运动
+[运动] MoveJ 关节运动 完成
+[绘画诊断] Y 单程 5mm 速度 1mm/s
+[绘画诊断] 高度模式=悬空往返 penZ=298.496mm press=0mm lift=10mm 高度点=0个
+[运动] 悬空往返预检
+[运动] 悬空诊断 +Y 5 mm
+[DrawYZ] stroke=1 k=5 Ycmd=523.344 Zcmd=298.4958 Yfb=523.348 Zfb=298.4958 dZ=-0.0000 mm Xcmd=81.643 Xfb=81.646 phase=move
+[运动] MoveJ 关节运动 轨迹: 点数=4023 峰值单步=1.18519e-06°/ms
+[运动] MoveJ 关节运动
+[运动] MoveJ 关节运动 完成
+[绘画诊断] Y 单程 5mm 速度 1mm/s
+[绘画诊断] 高度模式=悬空往返 penZ=298.496mm press=0mm lift=10mm 高度点=0个
+[运动] 悬空往返预检
+[运动] 悬空诊断 +Y 5 mm
+[DrawYZ] stroke=1 k=8 Ycmd=523.344 Zcmd=298.4958 Yfb=523.348 Zfb=298.4958 dZ=-0.0000 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=1 k=118 Ycmd=523.388 Zcmd=298.4959 Yfb=523.391 Zfb=298.4955 dZ=-0.0003 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=208 Ycmd=523.471 Zcmd=298.4959 Yfb=523.472 Zfb=298.4950 dZ=-0.0009 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=1 k=318 Ycmd=523.581 Zcmd=298.4959 Yfb=523.584 Zfb=298.4943 dZ=-0.0016 mm Xcmd=81.643 Xfb=81.645 phase=move
+[DrawYZ] stroke=1 k=408 Ycmd=523.671 Zcmd=298.4959 Yfb=523.674 Zfb=298.4937 dZ=-0.0022 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=518 Ycmd=523.781 Zcmd=298.4959 Yfb=523.785 Zfb=298.4929 dZ=-0.0030 mm Xcmd=81.643 Xfb=81.652 phase=move
+[DrawYZ] stroke=1 k=608 Ycmd=523.871 Zcmd=298.4959 Yfb=523.873 Zfb=298.4981 dZ=+0.0022 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=1 k=718 Ycmd=523.981 Zcmd=298.4959 Yfb=523.982 Zfb=298.4953 dZ=-0.0006 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=1 k=808 Ycmd=524.071 Zcmd=298.4959 Yfb=524.073 Zfb=298.4946 dZ=-0.0013 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=908 Ycmd=524.171 Zcmd=298.4959 Yfb=524.174 Zfb=298.4937 dZ=-0.0021 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=1008 Ycmd=524.271 Zcmd=298.4959 Yfb=524.275 Zfb=298.4929 dZ=-0.0030 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=1108 Ycmd=524.371 Zcmd=298.4959 Yfb=524.373 Zfb=298.4979 dZ=+0.0020 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=1 k=1218 Ycmd=524.481 Zcmd=298.4959 Yfb=524.483 Zfb=298.5009 dZ=+0.0050 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=1318 Ycmd=524.582 Zcmd=298.4959 Yfb=524.584 Zfb=298.4999 dZ=+0.0040 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=1408 Ycmd=524.672 Zcmd=298.4959 Yfb=524.675 Zfb=298.4991 dZ=+0.0032 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=1 k=1508 Ycmd=524.772 Zcmd=298.4959 Yfb=524.776 Zfb=298.4981 dZ=+0.0022 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=1 k=1608 Ycmd=524.872 Zcmd=298.4959 Yfb=524.875 Zfb=298.4951 dZ=-0.0008 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=1708 Ycmd=524.972 Zcmd=298.4959 Yfb=524.974 Zfb=298.5000 dZ=+0.0041 mm Xcmd=81.643 Xfb=81.645 phase=move
+[DrawYZ] stroke=1 k=1818 Ycmd=525.082 Zcmd=298.4959 Yfb=525.084 Zfb=298.4988 dZ=+0.0029 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=1908 Ycmd=525.172 Zcmd=298.4959 Yfb=525.175 Zfb=298.4978 dZ=+0.0020 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=1 k=2008 Ycmd=525.272 Zcmd=298.4959 Yfb=525.274 Zfb=298.4947 dZ=-0.0012 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=2108 Ycmd=525.372 Zcmd=298.4959 Yfb=525.375 Zfb=298.4936 dZ=-0.0023 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=2208 Ycmd=525.472 Zcmd=298.4959 Yfb=525.477 Zfb=298.4924 dZ=-0.0035 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=1 k=2308 Ycmd=525.572 Zcmd=298.4959 Yfb=525.574 Zfb=298.5011 dZ=+0.0052 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=2408 Ycmd=525.672 Zcmd=298.4959 Yfb=525.674 Zfb=298.4999 dZ=+0.0040 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=2508 Ycmd=525.772 Zcmd=298.4959 Yfb=525.776 Zfb=298.4986 dZ=+0.0027 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=2618 Ycmd=525.882 Zcmd=298.4959 Yfb=525.884 Zfb=298.4952 dZ=-0.0007 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=2718 Ycmd=525.982 Zcmd=298.4959 Yfb=525.985 Zfb=298.4939 dZ=-0.0020 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=2808 Ycmd=526.072 Zcmd=298.4958 Yfb=526.074 Zfb=298.4987 dZ=+0.0028 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=1 k=2918 Ycmd=526.182 Zcmd=298.4959 Yfb=526.184 Zfb=298.5011 dZ=+0.0052 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=3008 Ycmd=526.272 Zcmd=298.4959 Yfb=526.274 Zfb=298.4998 dZ=+0.0039 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=1 k=3108 Ycmd=526.372 Zcmd=298.4959 Yfb=526.376 Zfb=298.4984 dZ=+0.0025 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=1 k=3208 Ycmd=526.472 Zcmd=298.4959 Yfb=526.475 Zfb=298.4950 dZ=-0.0009 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=1 k=3308 Ycmd=526.572 Zcmd=298.4959 Yfb=526.575 Zfb=298.4935 dZ=-0.0023 mm Xcmd=81.643 Xfb=81.652 phase=move
+[DrawYZ] stroke=1 k=3408 Ycmd=526.672 Zcmd=298.4959 Yfb=526.674 Zfb=298.4980 dZ=+0.0021 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=3508 Ycmd=526.772 Zcmd=298.4959 Yfb=526.774 Zfb=298.5004 dZ=+0.0045 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=1 k=3608 Ycmd=526.872 Zcmd=298.4959 Yfb=526.876 Zfb=298.4989 dZ=+0.0030 mm Xcmd=81.643 Xfb=81.645 phase=move
+[DrawYZ] stroke=1 k=3708 Ycmd=526.972 Zcmd=298.4958 Yfb=526.975 Zfb=298.4953 dZ=-0.0005 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=3808 Ycmd=527.072 Zcmd=298.4959 Yfb=527.075 Zfb=298.4937 dZ=-0.0022 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=1 k=3918 Ycmd=527.182 Zcmd=298.4959 Yfb=527.187 Zfb=298.4978 dZ=+0.0019 mm Xcmd=81.643 Xfb=81.652 phase=move
+[DrawYZ] stroke=1 k=4008 Ycmd=527.272 Zcmd=298.4959 Yfb=527.274 Zfb=298.5003 dZ=+0.0044 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=1 k=4108 Ycmd=527.372 Zcmd=298.4959 Yfb=527.375 Zfb=298.4986 dZ=+0.0028 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=1 k=4208 Ycmd=527.473 Zcmd=298.4959 Yfb=527.474 Zfb=298.4950 dZ=-0.0009 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=1 k=4308 Ycmd=527.573 Zcmd=298.4959 Yfb=527.577 Zfb=298.4991 dZ=+0.0032 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=1 k=4418 Ycmd=527.683 Zcmd=298.4959 Yfb=527.685 Zfb=298.4952 dZ=-0.0007 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=1 k=4508 Ycmd=527.773 Zcmd=298.4959 Yfb=527.776 Zfb=298.4936 dZ=-0.0023 mm Xcmd=81.643 Xfb=81.652 phase=move
+[DrawYZ] stroke=1 k=4608 Ycmd=527.873 Zcmd=298.4959 Yfb=527.875 Zfb=298.4978 dZ=+0.0019 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=1 k=4708 Ycmd=527.973 Zcmd=298.4959 Yfb=527.975 Zfb=298.4999 dZ=+0.0040 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=1 k=4818 Ycmd=528.083 Zcmd=298.4959 Yfb=528.086 Zfb=298.4978 dZ=+0.0019 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=1 k=4908 Ycmd=528.173 Zcmd=298.4959 Yfb=528.176 Zfb=298.4941 dZ=-0.0018 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=1 k=5008 Ycmd=528.271 Zcmd=298.4959 Yfb=528.273 Zfb=298.4982 dZ=+0.0023 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=1 k=5108 Ycmd=528.335 Zcmd=298.4958 Yfb=528.338 Zfb=298.4949 dZ=-0.0009 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=1 k=5159 Ycmd=528.344 Zcmd=298.4958 Yfb=528.345 Zfb=298.5007 dZ=+0.0049 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=1 k=5159 Ycmd=528.344 Zcmd=298.4958 Yfb=528.345 Zfb=298.5007 dZ=+0.0049 mm Xcmd=81.643 Xfb=81.646 phase=hold
+[DrawYZ] stroke=1 Zcmd=[298.4958,298.4959]mm maxAbsDZ=0.0053mm maxJoint=0.0007deg
+[运动] 悬空往返
+[运动] 悬空诊断 -Y 5 mm
+[DrawYZ] stroke=2 k=3 Ycmd=528.343 Zcmd=298.4958 Yfb=528.345 Zfb=298.5007 dZ=+0.0049 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=2 k=113 Ycmd=528.303 Zcmd=298.4959 Yfb=528.304 Zfb=298.4956 dZ=-0.0003 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=213 Ycmd=528.211 Zcmd=298.4959 Yfb=528.214 Zfb=298.4934 dZ=-0.0025 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=303 Ycmd=528.121 Zcmd=298.4959 Yfb=528.122 Zfb=298.4951 dZ=-0.0008 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=403 Ycmd=528.021 Zcmd=298.4959 Yfb=528.023 Zfb=298.4990 dZ=+0.0031 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=2 k=503 Ycmd=527.921 Zcmd=298.4959 Yfb=527.922 Zfb=298.5008 dZ=+0.0050 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=2 k=613 Ycmd=527.811 Zcmd=298.4959 Yfb=527.812 Zfb=298.4989 dZ=+0.0030 mm Xcmd=81.643 Xfb=81.645 phase=move
+[DrawYZ] stroke=2 k=703 Ycmd=527.721 Zcmd=298.4959 Yfb=527.724 Zfb=298.4946 dZ=-0.0014 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=803 Ycmd=527.621 Zcmd=298.4959 Yfb=527.625 Zfb=298.4983 dZ=+0.0024 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=2 k=913 Ycmd=527.511 Zcmd=298.4959 Yfb=527.513 Zfb=298.4943 dZ=-0.0016 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=2 k=1013 Ycmd=527.411 Zcmd=298.4959 Yfb=527.413 Zfb=298.4980 dZ=+0.0021 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=1103 Ycmd=527.321 Zcmd=298.4959 Yfb=527.322 Zfb=298.4995 dZ=+0.0036 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=1213 Ycmd=527.211 Zcmd=298.4959 Yfb=527.215 Zfb=298.4954 dZ=-0.0005 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=1303 Ycmd=527.121 Zcmd=298.4959 Yfb=527.125 Zfb=298.4988 dZ=+0.0029 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=2 k=1403 Ycmd=527.021 Zcmd=298.4959 Yfb=527.023 Zfb=298.4946 dZ=-0.0013 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=1513 Ycmd=526.911 Zcmd=298.4959 Yfb=526.914 Zfb=298.4983 dZ=+0.0024 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=1613 Ycmd=526.810 Zcmd=298.4959 Yfb=526.812 Zfb=298.4998 dZ=+0.0039 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=1703 Ycmd=526.720 Zcmd=298.4959 Yfb=526.722 Zfb=298.5012 dZ=+0.0053 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=1813 Ycmd=526.610 Zcmd=298.4959 Yfb=526.615 Zfb=298.4930 dZ=-0.0029 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=1903 Ycmd=526.520 Zcmd=298.4958 Yfb=526.523 Zfb=298.4943 dZ=-0.0015 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=2003 Ycmd=526.420 Zcmd=298.4959 Yfb=526.422 Zfb=298.4958 dZ=-0.0001 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=2103 Ycmd=526.320 Zcmd=298.4959 Yfb=526.322 Zfb=298.4992 dZ=+0.0033 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=2 k=2203 Ycmd=526.220 Zcmd=298.4959 Yfb=526.222 Zfb=298.5006 dZ=+0.0047 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=2303 Ycmd=526.120 Zcmd=298.4959 Yfb=526.125 Zfb=298.4921 dZ=-0.0038 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=2 k=2403 Ycmd=526.020 Zcmd=298.4959 Yfb=526.023 Zfb=298.4934 dZ=-0.0025 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=2 k=2503 Ycmd=525.920 Zcmd=298.4959 Yfb=525.923 Zfb=298.4947 dZ=-0.0012 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=2613 Ycmd=525.810 Zcmd=298.4959 Yfb=525.814 Zfb=298.4981 dZ=+0.0022 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=2 k=2703 Ycmd=525.720 Zcmd=298.4959 Yfb=525.722 Zfb=298.4993 dZ=+0.0034 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=2813 Ycmd=525.610 Zcmd=298.4958 Yfb=525.612 Zfb=298.5006 dZ=+0.0048 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=2903 Ycmd=525.520 Zcmd=298.4959 Yfb=525.524 Zfb=298.4958 dZ=-0.0001 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=2 k=3003 Ycmd=525.420 Zcmd=298.4959 Yfb=525.423 Zfb=298.4930 dZ=-0.0029 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=3103 Ycmd=525.320 Zcmd=298.4959 Yfb=525.323 Zfb=298.4942 dZ=-0.0017 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=3213 Ycmd=525.210 Zcmd=298.4959 Yfb=525.212 Zfb=298.4954 dZ=-0.0004 mm Xcmd=81.643 Xfb=81.645 phase=move
+[DrawYZ] stroke=2 k=3313 Ycmd=525.110 Zcmd=298.4959 Yfb=525.112 Zfb=298.4985 dZ=+0.0026 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=3403 Ycmd=525.020 Zcmd=298.4959 Yfb=525.022 Zfb=298.4995 dZ=+0.0036 mm Xcmd=81.643 Xfb=81.645 phase=move
+[DrawYZ] stroke=2 k=3503 Ycmd=524.920 Zcmd=298.4959 Yfb=524.923 Zfb=298.4946 dZ=-0.0013 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=3613 Ycmd=524.810 Zcmd=298.4959 Yfb=524.813 Zfb=298.4957 dZ=-0.0002 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=3703 Ycmd=524.720 Zcmd=298.4959 Yfb=524.723 Zfb=298.4986 dZ=+0.0027 mm Xcmd=81.643 Xfb=81.652 phase=move
+[DrawYZ] stroke=2 k=3803 Ycmd=524.620 Zcmd=298.4959 Yfb=524.622 Zfb=298.4996 dZ=+0.0037 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=3903 Ycmd=524.520 Zcmd=298.4959 Yfb=524.522 Zfb=298.5005 dZ=+0.0046 mm Xcmd=81.643 Xfb=81.645 phase=move
+[DrawYZ] stroke=2 k=4013 Ycmd=524.410 Zcmd=298.4959 Yfb=524.409 Zfb=298.4956 dZ=-0.0003 mm Xcmd=81.643 Xfb=81.649 phase=move
+[DrawYZ] stroke=2 k=4103 Ycmd=524.320 Zcmd=298.4959 Yfb=524.325 Zfb=298.4984 dZ=+0.0025 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=2 k=4203 Ycmd=524.220 Zcmd=298.4959 Yfb=524.222 Zfb=298.4933 dZ=-0.0025 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=2 k=4303 Ycmd=524.120 Zcmd=298.4959 Yfb=524.121 Zfb=298.4942 dZ=-0.0017 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=2 k=4403 Ycmd=524.020 Zcmd=298.4959 Yfb=524.021 Zfb=298.4950 dZ=-0.0009 mm Xcmd=81.643 Xfb=81.644 phase=move
+[DrawYZ] stroke=2 k=4503 Ycmd=523.919 Zcmd=298.4959 Yfb=523.919 Zfb=298.4958 dZ=-0.0001 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=4603 Ycmd=523.819 Zcmd=298.4959 Yfb=523.824 Zfb=298.4926 dZ=-0.0033 mm Xcmd=81.643 Xfb=81.647 phase=move
+[DrawYZ] stroke=2 k=4703 Ycmd=523.719 Zcmd=298.4959 Yfb=523.722 Zfb=298.4933 dZ=-0.0026 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=4813 Ycmd=523.609 Zcmd=298.4959 Yfb=523.612 Zfb=298.4941 dZ=-0.0018 mm Xcmd=81.643 Xfb=81.648 phase=move
+[DrawYZ] stroke=2 k=4903 Ycmd=523.519 Zcmd=298.4959 Yfb=523.520 Zfb=298.4947 dZ=-0.0012 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=5013 Ycmd=523.411 Zcmd=298.4959 Yfb=523.415 Zfb=298.4954 dZ=-0.0005 mm Xcmd=81.643 Xfb=81.650 phase=move
+[DrawYZ] stroke=2 k=5103 Ycmd=523.353 Zcmd=298.4959 Yfb=523.357 Zfb=298.4958 dZ=-0.0001 mm Xcmd=81.643 Xfb=81.651 phase=move
+[DrawYZ] stroke=2 k=5159 Ycmd=523.344 Zcmd=298.4958 Yfb=523.348 Zfb=298.4958 dZ=-0.0000 mm Xcmd=81.643 Xfb=81.646 phase=move
+[DrawYZ] stroke=2 k=5159 Ycmd=523.344 Zcmd=298.4958 Yfb=523.348 Zfb=298.4958 dZ=-0.0000 mm Xcmd=81.643 Xfb=81.646 phase=hold
+[DrawYZ] stroke=2 Zcmd=[298.4958,298.4959]mm maxAbsDZ=0.0057mm maxJoint=0.0007deg
+[运动] 悬空往返
+[绘画] 流程完成

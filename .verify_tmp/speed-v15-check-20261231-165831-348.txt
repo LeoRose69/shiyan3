@@ -1,0 +1,5 @@
+{"name":"下载/draw_trace_Y_10mm_1.25mmps.csv","mtime":"2026-12-31T16:56:00.327193+08:00","bytes":567522,"sha256":"b9b93b2506e5f506fe719d81dd61b9da3caee43207da8821871a99154a5654d5","rows":1734,"axes":["Y"],"source":["ethercat"],"phases":["hold","move"]}
+{"name":"下载/draw_trace_Y_10mm_1.5mmps.csv","mtime":"2026-12-31T16:56:40.683952+08:00","bytes":480698,"sha256":"9410489e3d3ff51e00bd6fc9d8b97b9e03409a677d5496dfbf47015035b737a3","rows":1469,"axes":["Y"],"source":["ethercat"],"phases":["hold","move"]}
+{"name":"下载/draw_trace_Y_10mm_1mmps.csv","mtime":"2026-12-31T16:55:27.098571+08:00","bytes":698752,"sha256":"8ec61096123c443a71e1975811a859b674b47f69ed21f766ca33ae6853669672","rows":2134,"axes":["Y"],"source":["ethercat"],"phases":["hold","move"]}
+{"name":"下载/draw_trace_Y_10mm_2mmps.csv","mtime":"2026-12-31T16:57:06.488438+08:00","bytes":371354,"sha256":"ed1cd3aaaafb0cd34c3d991267eddaf67e98ff44ae2754956886bad1480f2a68","rows":1135,"axes":["Y"],"source":["ethercat"],"phases":["hold","move"]}
+END_S5_TRACES

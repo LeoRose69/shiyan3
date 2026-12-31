@@ -1,0 +1,36 @@
+J23_ID === Master 0, Slave 2 ===
+J23_ID State: OP
+J23_ID   Vendor Id:       0x0000060a
+J23_ID   Product code:    0xed310001
+J23_ID   Revision number: 0x00000001
+J23_ID   Device name: Cobot ServoDrive
+J23_ID === Master 0, Slave 3 ===
+J23_ID State: OP
+J23_ID   Vendor Id:       0x0000060a
+J23_ID   Product code:    0xed310001
+J23_ID   Revision number: 0x00000001
+J23_ID   Device name: Cobot ServoDrive
+J23_MAP === Master 0, Slave 2 ===
+J23_MAP     PDO entry 0x6040:00, 16 bit, ""
+J23_MAP     PDO entry 0x607a:00, 32 bit, ""
+J23_MAP     PDO entry 0x6060:00,  8 bit, ""
+J23_MAP     PDO entry 0x6041:00, 16 bit, ""
+J23_MAP     PDO entry 0x6064:00, 32 bit, ""
+J23_MAP     PDO entry 0x6061:00,  8 bit, ""
+J23_MAP === Master 0, Slave 3 ===
+J23_MAP     PDO entry 0x6040:00, 16 bit, ""
+J23_MAP     PDO entry 0x607a:00, 32 bit, ""
+J23_MAP     PDO entry 0x6060:00,  8 bit, ""
+J23_MAP     PDO entry 0x6041:00, 16 bit, ""
+J23_MAP     PDO entry 0x6064:00, 32 bit, ""
+J23_MAP     PDO entry 0x6061:00,  8 bit, ""
+J23_DOMAIN Domain0: LogBaseAddr 0x00000000, Size 121, WorkingCounter 24/24
+J23_DATA   SlaveConfig 0:2, SM2 (Output), LogAddr 0x0000000e, Size 7
+J23_DATA     0f 00 28 55 02 00 08
+J23_DATA   SlaveConfig 0:2, SM3 ( Input), LogAddr 0x00000015, Size 7
+J23_DATA     37 02 28 55 02 00 08
+J23_DATA   SlaveConfig 0:3, SM2 (Output), LogAddr 0x0000001c, Size 7
+J23_DATA     0f 00 85 2b 02 00 08
+J23_DATA   SlaveConfig 0:3, SM3 ( Input), LogAddr 0x00000023, Size 7
+J23_DATA     37 02 84 2b 02 00 08
+J23_END cached master snapshot only

@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ESTUN 6轴机械臂示教与运动控制台</title>
+<!-- 与工控机一起离线部署，三个脚本须使用同一版本 -->
+<script src="libs/three-0.140.2/three.min.js"></script>
+<script src="libs/three-0.140.2/OrbitControls.js"></script>
+<script src="libs/three-0.140.2/STLLoader.js"></script>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --panel-alt: #263449;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --primary: #3b82f6;
+    --primary-hover: #2563eb;
+    --emerald: #10b981;
+    --emerald-hover: #059669;
+    --amber: #f59e0b;
+    --danger: #ef4444;
+    --danger-hover: #dc2626;
+    --mono: "JetBrains Mono", "Consolas", "SFMono-Regular", monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+    padding: 14px 18px 24px;
+  }
+
+  /* 顶部状态栏 */
+  .topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 18px;
+    margin-bottom: 14px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.25);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--primary);
+    box-shadow: 0 0 10px var(--primary);
+  }
+  .brand h1 {
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+  }
+  .status-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 6px 11px;
+    border-radius: 8px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 8px var(--danger); }
+
+  /* 按钮 */
+  button {
+    cursor: pointer;
+    border: none;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 8px 13px;
+    color: #fff;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    transition: all 0.14s ease;
+  }
+  button:hover:not(:disabled) { filter: brightness(1.1); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: 0.48; cursor: not-allowed; }
+  .btn-primary { background: var(--primary); border-color: var(--primary); }
+  .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+  .btn-emerald { background: var(--emerald); border-color: var(--emerald); }
+  .btn-emerald:hover:not(:disabled) { background: var(--emerald-hover); }
+  .btn-amber { background: #d97706; border-color: #f59e0b; }
+  .btn-stop {
+    background: var(--danger);
+    border-color: #f87171;
+    font-size: 14px;
+    font-weight: 700;
+    padding: 8px 18px;
+    box-shadow: 0 0 12px rgba(239,68,68,0.45);
+  }
+  .btn-stop:hover:not(:disabled) { background: var(--danger-hover); }
+  .btn-sm { padding: 5px 9px; font-size: 12px; }
+
+  /* 三栏布局（参考 demo）*/
+  .layout {
+    display: grid;
+    grid-template-columns: 335px minmax(410px, 1.05fr) minmax(560px, 1.3fr);
+    gap: 14px;
+    align-items: stretch;
+  }
+  @media (max-width: 1520px) {
+    .layout {
+      grid-template-columns: 350px 1fr;
+    }
+    .control-grid {
+      grid-column: 1 / -1;
+    }
+  }
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+  }
+  .control-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }
+  @media (max-width: 820px) {
+    .control-grid { grid-template-columns: 1fr; }
+  }
+
+  /* 3D 可视化区域 */
+  .viewer-card {
+    position: relative;
+    min-width: 0;
+    min-height: 540px;
+  }
+  .viewer-card .card-header {
+    flex-wrap: wrap;
+  }
+  #urdfModelTag {
+    overflow-wrap: anywhere;
+  }
+  .viewer-wrap {
+    position: relative;
+    flex: 1;
+    min-height: 465px;
+    background: radial-gradient(circle at 50% 35%, #1e293b 0%, #090d16 100%);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  #robotCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    cursor: grab;
+  }
+  #robotCanvas:active {
+    cursor: grabbing;
+  }
+  .viewer-overlay-top {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .viewer-btn-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    pointer-events: auto;
+  }
+  .v-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+    border-radius: 6px;
+    background: rgba(15, 23, 42, 0.82);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    color: #e2e8f0;
+    backdrop-filter: blur(4px);
+  }
+  .v-btn.active {
+    background: rgba(59, 130, 246, 0.85);
+    border-color: #60a5fa;
+    color: #fff;
+  }
+  .viewer-overlay-bottom {
+    position: absolute;
+    bottom: 8px;
+    left: 10px;
+    right: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    color: #94a3b8;
+    pointer-events: none;
+    background: rgba(9, 13, 22, 0.68);
+    padding: 5px 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(51, 65, 85, 0.6);
+  }
+  .legend-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+
+  /* 卡片 */
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 9px;
+  }
+  .card-title {
+    font-size: 15px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .unit-tag {
+    font-size: 11px;
+    font-weight: 600;
+    color: #93c5fd;
+    background: rgba(59,130,246,0.16);
+    border: 1px solid rgba(59,130,246,0.35);
+    padding: 2px 7px;
+    border-radius: 6px;
+  }
+
+  /* 状态读数 */
+  .readout-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .readout-item {
+    background: rgba(15,23,42,0.65);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  .readout-label {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+  }
+  .readout-val {
+    font-family: var(--mono);
+    font-size: 17px;
+    font-weight: 700;
+    color: #f8fafc;
+    margin-top: 2px;
+  }
+  .readout-sub {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: #64748b;
+    margin-top: 1px;
+  }
+
+  /* 右侧标签页 */
+  .right-panel {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .panel-tabs {
+    display: flex;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px 12px 0 0;
+    overflow-x: auto;
+  }
+  .panel-tab {
+    padding: 10px 16px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+  .panel-tab:hover {
+    color: var(--text);
+    background: rgba(59, 130, 246, 0.1);
+  }
+  .panel-tab.active {
+    color: var(--primary);
+    border-bottom-color: var(--primary);
+    background: rgba(59, 130, 246, 0.08);
+  }
+  .panel-content {
+    flex: 1;
+    overflow-y: auto;
+    max-height: calc(100vh - 200px);
+  }
+  .tab-pane {
+    display: none;
+  }
+  .tab-pane.active {
+    display: block;
+  }
+
+  /* 工具栏 */
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .step-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--muted);
+    background: rgba(15,23,42,0.5);
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+  }
+  .step-chip {
+    padding: 3px 8px;
+    font-size: 12px;
+    border-radius: 6px;
+    background: var(--panel-alt);
+    color: var(--muted);
+  }
+  .step-chip.active {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: #fff;
+  }
+
+  /* 输入行 */
+  .input-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .input-row {
+    display: grid;
+    grid-template-columns: 92px 34px 1fr 34px 74px;
+    gap: 6px;
+    align-items: center;
+  }
+  .axis-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+  .axis-name small {
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 11px;
+  }
+  input[type="number"], input[type="text"], select {
+    width: 100%;
+    background: #0b1220;
+    color: #f8fafc;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 9px;
+    font-family: var(--mono);
+    font-size: 14px;
+    outline: none;
+  }
+  input[type="number"]:focus, input[type="text"]:focus, select:focus {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px rgba(59,130,246,0.25);
+  }
+  .nudge-btn {
+    padding: 6px 0;
+    font-family: var(--mono);
+    font-size: 14px;
+    text-align: center;
+  }
+  .delta-tag {
+    font-family: var(--mono);
+    font-size: 11px;
+    text-align: right;
+    color: var(--muted);
+  }
+  .delta-tag.changed { color: #fbbf24; }
+
+  /* 参数框 */
+  .params-box {
+    background: rgba(15,23,42,0.5);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 10px;
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .param-field label {
+    display: block;
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 3px;
+  }
+  .param-field input, .param-field select {
+    padding: 5px 7px;
+    font-size: 13px;
+  }
+
+  /* 操作按钮组 */
+  .action-group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: auto;
+  }
+  .action-main {
+    padding: 11px 14px;
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .action-sub-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+
+  /* 列表框 */
+  .list-box {
+    background: #090e1a;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 12px;
+    max-height: 200px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+
+  .control-grid { grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
+  .input-row { grid-template-columns: 62px 28px minmax(0,1fr) 28px 74px; gap: 4px; }
+  .input-row input { padding: 6px 4px; }
+  .control-grid .card { padding: 12px 10px; }
+  .control-grid .params-box { grid-template-columns: 1fr 1fr; align-items: center; }
+  .auto-accel { font-size: 12px; color: var(--muted); }
+  .input-row input, .param-field { min-width: 0; }
+  .delta-tag { overflow-wrap: anywhere; }
+  .card-header { flex-wrap: wrap; }
+  .readout-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .readout-label, .readout-sub { flex-wrap: wrap; overflow-wrap: anywhere; }
+  .readout-val { font-size: 16px; }
+  .viewer-card { background: #0a0e16; padding: 0; border: none; gap: 0; }
+  .viewer-card .card-header { padding: 10px 12px; }
+  .viewer-wrap { border: none; border-radius: 0; }
+  #motionNotice { font-size: 13px; margin-bottom: 12px; color: #fbbf24; overflow-wrap: anywhere; }
+  #slaveStrip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  #slaveStrip span { white-space: nowrap; }
+  @media (max-width: 490px) {
+    body { padding: 10px; }
+    .input-row { grid-template-columns: 65px 30px minmax(0,1fr) 30px; }
+    .delta-tag { grid-column: 2 / -1; }
+    .readout-label { font-size: 11px; }
+    .readout-val { font-size: 14px; }
+    .viewer-overlay-top { gap: 4px; }
+    .v-btn { padding: 4px 6px; }
+  }
+  /* 滚动条 */
+  .panel-content::-webkit-scrollbar, .list-box::-webkit-scrollbar {
+    width: 8px;
+  }
+  .panel-content::-webkit-scrollbar-track, .list-box::-webkit-scrollbar-track {
+    background: #0b1220;
+    border-radius: 4px;
+  }
+  .panel-content::-webkit-scrollbar-thumb, .list-box::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 4px;
+  }
+  .panel-content::-webkit-scrollbar-thumb:hover, .list-box::-webkit-scrollbar-thumb:hover {
+    background: var(--muted);
+  }
+</style>
+</head>
+<body>
+
+  <!-- 顶部状态栏 -->
+  <div class="topbar">
+    <div class="brand">
+      <div class="brand-dot"></div>
+      <h1>ESTUN 6轴机械臂示教与运动控制台</h1>
+    </div>
+    <div class="status-group">
+      <div class="badge"><span id="connDot" class="dot"></span><span id="connText">连接中...</span></div>
+      <div class="badge" title="EtherCAT 从站在线状态"><span id="ecDot" class="dot"></span><span id="ecText">从站: --/8</span></div>
+      <div class="badge"><span id="pwrDot" class="dot"></span><span id="pwrText">使能: 未知</span></div>
+      <div class="badge"><span id="motDot" class="dot"></span><span id="motText">状态: --</span></div>
+      <button id="btnPowerOn" class="btn-amber" onclick="requestPowerOn()">伺服上使能</button>
+      <button id="btnStop" class="btn-stop" onclick="stopMotion()">立即停止 (STOP)</button>
+    </div>
+  </div>
+
+  <div id="motionNotice" role="status" hidden></div>
+  <!-- 三栏布局 -->
+  <div class="layout">
+
+    <!-- 左侧：实时状态监控 -->
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title">实时状态监控 <span class="unit-tag">10Hz 刷新</span></div>
+        <button class="btn-sm btn-primary" onclick="syncAllFromCurrent()">全部同步至目标框 →</button>
+      </div>
+
+      <div style="font-size:13px;font-weight:700;color:#93c5fd;">当前关节角度 (ACS, 单位: °)</div>
+      <div class="readout-grid" id="curJointsGrid"></div>
+
+      <div style="font-size:13px;font-weight:700;color:#6ee7b7;margin-top:4px;">当前末端笛卡尔位姿 (MCS, 基坐标系 {0})</div>
+      <div class="readout-grid" id="curCartGrid"></div>
+
+      <div style="margin-top:4px;">
+        <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">EtherCAT 从站状态 (0:MSC, 1~6:J1~J6伺服, 7:夹爪)</div>
+        <div style="font-size:11px;color:var(--muted);" id="slaveStrip">正在读取...</div>
+      </div>
+    </div>
+
+    <!-- 中间：3D 可视化 -->
+    <div class="card viewer-card">
+      <div class="card-header">
+        <div class="card-title">机器人 3D 画面 <span class="unit-tag">S5-90 Eco URDF</span></div>
+        <span style="font-size:11px;color:var(--muted);" id="urdfModelTag">模型加载中...</span>
+      </div>
+      <div class="viewer-wrap" id="viewerWrap">
+        <canvas id="robotCanvas"></canvas>
+        <div class="viewer-overlay-top">
+          <div class="viewer-btn-group">
+            <button class="v-btn" onclick="setCamPreset('iso')">默认 3D</button>
+            <button class="v-btn" onclick="setCamPreset('drawing')">图纸正视</button>
+            <button class="v-btn" onclick="setCamPreset('side')">侧视图</button>
+            <button class="v-btn" onclick="setCamPreset('top')">俯视图</button>
+          </div>
+          <div class="viewer-btn-group">
+            <button class="v-btn active" id="btnToggleGhost" onclick="toggleViewerOpt('ghost', this)">目标虚影</button>
+            <button class="v-btn active" id="btnToggleTrail" onclick="toggleViewerOpt('trail', this)">末端轨迹</button>
+            <button class="v-btn active" id="btnToggleAxes" onclick="toggleViewerOpt('axes', this)">坐标轴</button>
+            <button class="v-btn" onclick="clearTcpTrail()">清空轨迹</button>
+          </div>
+        </div>
+        <div class="viewer-overlay-bottom">
+          <span>鼠标左键旋转 · 右键平移 · 滚轮缩放</span>
+          <span>
+            <i class="legend-dot" style="background:#e2e8f0;"></i><span id="poseSource">静态预览（六轴全零）</span>
+            <i class="legend-dot" style="background:#38bdf8;margin-left:8px;"></i>目标预览
+            <i class="legend-dot" style="background:#10b981;margin-left:8px;"></i>TCP轨迹
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右侧：控制面板（标签页）-->
+    <div class="right-panel">
+      <!-- 标签页导航 -->
+      <div class="panel-tabs">
+        <button class="panel-tab active" onclick="switchPanelTab(0)">基本控制</button>
+        <button class="panel-tab" onclick="switchPanelTab(1)">示教回放</button>
+        <button class="panel-tab" onclick="switchPanelTab(2)">IO 控制</button>
+        <button class="panel-tab" onclick="switchPanelTab(3)">相机抓取</button>
+        <button class="panel-tab" onclick="switchPanelTab(4)">图片绘画</button>
+      </div>
+
+      <!-- 标签页内容 -->
+      <div class="panel-content">
+
+        <!-- 标签页 0：基本控制（关节 + 笛卡尔）-->
+        <div class="tab-pane active" id="panelTab0">
+          <div class="control-grid">
+            <!-- 关节角度控制 -->
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">目标关节角度控制 <span class="unit-tag">单位: °</span></div>
+              </div>
+
+              <div class="toolbar">
+                <button class="btn-sm" onclick="fillJointsFromCurrent()">填入当前关节角</button>
+                <button class="btn-sm" onclick="fillJointPreset([0,0,90,0,-90,0], 'Home')">填入 Home</button>
+                <button class="btn-sm" onclick="fillJointPreset([0,0,0,0,0,0])">填入蜡烛位</button>
+              </div>
+
+              <div class="step-bar">
+                <span>± 直接点动</span>
+                <button class="step-chip" onclick="setJointStep(0.5, this)">0.5°</button>
+                <button class="step-chip" onclick="setJointStep(1, this)">1°</button>
+                <button class="step-chip active" onclick="setJointStep(5, this)">5°</button>
+                <button class="step-chip" onclick="setJointStep(10, this)">10°</button>
+              </div>
+
+              <div class="input-rows" id="targetJointRows"></div>
+
+              <div class="params-box">
+                <div class="param-field">
+                  <label>速度百分比(%)</label>
+                  <input type="number" id="jVelPerc" value="20" min="1" max="100" step="1" />
+                </div>
+                <div class="auto-accel">加减速随关节速度联动</div>
+              </div>
+
+              <div class="action-group">
+                <button class="btn-primary action-main" id="btnMoveJ" onclick="execMoveJoint()">执行关节插补 (MoveJ)</button>
+                <div class="action-sub-row">
+                  <button onclick="previewFK()">正解预览 → 填入笛卡尔框</button>
+                  <button onclick="execMoveLineFromJoints()">按此关节目标做直线插补</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 笛卡尔位姿控制 -->
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title">目标笛卡尔位姿控制 <span class="unit-tag">m / ° (ZYX欧拉角)</span></div>
+              </div>
+
+              <div class="toolbar">
+                <button class="btn-sm" onclick="fillCartFromCurrent()">填入当前笛卡尔位姿</button>
+              </div>
+
+              <div class="step-bar">
+                <span>± 直接点动</span>
+                <button class="step-chip" onclick="setPosStep(5, this)">5mm</button>
+                <button class="step-chip active" onclick="setPosStep(10, this)">10mm</button>
+                <button class="step-chip" onclick="setPosStep(50, this)">50mm</button>
+                <span style="margin-left:6px;">姿态:</span>
+                <button class="step-chip" onclick="setRotStep(1, this)">1°</button>
+                <button class="step-chip active" onclick="setRotStep(5, this)">5°</button>
+              </div>
+
+              <div class="input-rows" id="targetCartRows"></div>
+
+              <div class="params-box">
+                <div class="param-field">
+                  <label>直线最大速度</label>
+                  <input type="number" id="lMaxVel" value="50" min="1" max="3000" step="1" />
+                </div>
+                <div class="auto-accel">加减速随直线速度联动</div>
+              </div>
+
+              <div class="action-group">
+                <button class="btn-emerald action-main" id="btnMoveL" onclick="execMoveLine()">执行直线插补 (MoveL)</button>
+                <div class="action-sub-row">
+                  <button onclick="previewIK()">逆解预览 → 填入关节框</button>
+                  <button onclick="execMoveJointFromCart()">按此笛卡尔位姿做关节插补</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 标签页 1：示教回放 -->
+        <div class="tab-pane" id="panelTab1">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">示教与回放</div>
+            </div>
+
+            <div class="toolbar">
+              <button class="btn-sm btn-primary" onclick="teachRecord()">记录当前点</button>
+              <button class="btn-sm" onclick="teachDelete()">删除最后点</button>
+              <button class="btn-sm" onclick="teachClear()">清空所有点</button>
+            </div>
+
+            <div style="font-size:12px;color:var(--muted);">
+              已记录点位: <span id="teachCount" style="font-family:var(--mono);color:#93c5fd;">0</span>
+            </div>
+
+            <div class="list-box" id="teachList">
+              <div style="color:var(--muted);text-align:center;">暂无点位</div>
+            </div>
+
+            <button class="btn-emerald action-main" onclick="teachPlay()">回放所有点位</button>
+          </div>
+        </div>
+
+        <!-- 标签页 2：IO 控制 -->
+        <div class="tab-pane" id="panelTab2">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">数字 IO 控制</div>
+            </div>
+
+            <div class="toolbar" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <button class="btn-sm" onclick="ioInstall()">安装工具 (0x01)</button>
+              <button class="btn-sm" onclick="ioUnload()">卸载工具 (0x02)</button>
+              <button class="btn-sm btn-emerald" onclick="ioSuctionOn()">吸盘吸合 (0x04)</button>
+              <button class="btn-sm" onclick="ioSuctionOff()">吸盘松开 (0x08)</button>
+              <button class="btn-sm" onclick="ioClear()">清零输出</button>
+            </div>
+
+            <div style="font-size:12px;color:var(--muted);">
+              当前输出字节: <span id="ioOutput" style="font-family:var(--mono);color:#34d399;">0x00</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 标签页 3：相机抓取 -->
+        <div class="tab-pane" id="panelTab3">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">末端相机抓取</div>
+            </div>
+
+            <div class="params-box" style="grid-template-columns:1fr 1fr 1fr;">
+              <div class="param-field">
+                <label>目标形状</label>
+                <select id="visionShape">
+                  <option value="any">任意</option>
+                  <option value="circle">圆形</option>
+                  <option value="rect">矩形</option>
+                  <option value="trapezoid">梯形</option>
+                </select>
+              </div>
+              <div class="param-field">
+                <label>速度</label>
+                <input type="number" id="visionSpeed" value="20" min="5" max="30" />
+              </div>
+              <div class="param-field">
+                <label>下探深度 (mm)</label>
+                <input type="number" id="visionDescend" value="10" min="1" max="50" />
+              </div>
+            </div>
+
+            <div class="params-box" style="grid-template-columns:1fr;">
+              <div class="param-field">
+                <label>放置点 (示教点序号)</label>
+                <select id="visionPlaceIndex">
+                  <option value="-1">不放置，仅抓取</option>
+                  <option value="0">示教点 0</option>
+                  <option value="1">示教点 1</option>
+                  <option value="2">示教点 2</option>
+                  <option value="3">示教点 3</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="toolbar" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+              <button class="btn-sm" onclick="visionDetect()">仅识别</button>
+              <button class="btn-sm" onclick="visionCenter()">识别并对中</button>
+              <button class="btn-sm btn-emerald" onclick="visionPick()">抓取并放置</button>
+            </div>
+
+            <div style="font-size:11px;color:var(--muted);line-height:1.5;">
+              <div>识别: <span id="visionStatus" style="color:#93c5fd;">--</span></div>
+              <div>形状: <span id="visionResult" style="color:#34d399;">--</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 标签页 4：图片绘画 -->
+        <div class="tab-pane" id="panelTab4">
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title">图片绘画</div>
+            </div>
+
+            <div class="toolbar" style="display:grid;grid-template-columns:1fr;gap:6px;">
+              <input type="file" id="drawImageFile" accept="image/*" style="font-size:12px;padding:6px;" />
+              <button class="btn-sm btn-primary" onclick="uploadDrawImage()">上传并生成轨迹</button>
+            </div>
+
+            <div class="params-box" style="grid-template-columns:1fr 1fr;">
+              <div class="param-field"><label>绘图宽度 (mm)</label><input type="number" id="drawWidth" value="220" min="10" max="500" /></div>
+              <div class="param-field"><label>绘图高度 (mm)</label><input type="number" id="drawHeight" value="160" min="10" max="500" /></div>
+              <div class="param-field"><label>纸面中心 X (mm)</label><input type="number" id="drawCenterX" value="140" step="0.1" /></div>
+              <div class="param-field"><label>纸面中心 Y (mm)</label><input type="number" id="drawCenterY" value="477" step="0.1" /></div>
+              <div class="param-field"><label>落笔高度 Z (mm)</label><input type="number" id="drawPenDownZ" value="288" step="0.1" /></div>
+              <div class="param-field"><label>抬笔距离 (mm)</label><input type="number" id="drawLift" value="10" min="5" max="50" /></div>
+              <div class="param-field"><label>绘画速度 (mm/s)</label><input type="number" id="drawSpeed" value="30" min="5" max="50" /></div>
+              <div class="param-field"><label>压笔深度 (mm)</label><input type="number" id="drawPress" value="0" min="0" max="3" step="0.1" /></div>
+            </div>
+
+            <div class="toolbar" style="display:grid;grid-template-columns:1fr;gap:6px;">
+              <button class="btn-sm" onclick="drawTestPattern()">方向测试线</button>
+              <button class="btn-sm" onclick="drawPreview()">查看预览</button>
+              <button class="btn-sm btn-emerald action-main" onclick="drawStart()">开始绘画</button>
+            </div>
+
+            <details style="font-size:13px;line-height:1.65">
+              <summary style="cursor:pointer;color:#93c5fd">X / Y 漂移排查 · 悬空往返</summary>
+              <div style="margin:8px 0 12px;padding:10px;border:1px solid #334155;border-radius:8px;font-variant-numeric:tabular-nums">
+                <strong>法兰 Z 观察 · 只读</strong>
+                <div id="zWatchNow">等待位置反馈</div>
+                <div id="zWatchRange" style="color:#93c5fd">设定基准后显示相对高度和上下峰值。</div>
+                <div id="zWatchState" style="color:var(--muted)">约每 0.1 秒采样，可能漏掉短时峰值。数值不代表笔尖间隙。</div>
+                <button type="button" class="btn-sm" onclick="startZWatch()">以当前 Z 为基准</button>
+                <button type="button" class="btn-sm" id="freezeZWatch" onclick="freezeZWatch()" disabled>冻结读数（不停止机械臂）</button>
+              </div>
+              <p>A 组保持当前法兰 Z 和姿态。B 组仅对 Y 单程 10 mm 的 J2、J3 指令作微调，指令 Z 相对原路径最多改变 0.06 mm。两端各观察 0.5 秒，去程检查通过才返回。比较速度时保持相同起点、姿态和单程距离。</p>
+              <p style="color:#fbbf24">不会先抬笔。卸笔或充分悬空，检查示教器、硬件急停、全程净空和停止距离，确保周围无人。异常立即停机。</p>
+              <div style="border-left:3px solid #fbbf24;padding:8px 12px;margin:8px 0">
+                <label for="axisGroup">v16 悬空对照 · 仅本次</label>
+                <select id="axisGroup" onchange="clearAxisCheck();updateAxisCheck(liveState)" autocomplete="off" style="padding:6px;margin:6px 0" disabled>
+                  <option value="A" selected>A · 原始指令（默认）</option>
+                  <option value="B">B · J2、J3 分担（仅 Y 10 mm）</option>
+                </select>
+                <div id="axisGroupHint" role="status">不改变普通绘画。B 组仅用于悬空，不能保护接触力。</div>
+              </div>
+              <div id="axisCheckStage" style="color:#93c5fd" role="status">等待配套后端</div>
+              <div>
+                <label for="axisSpeed">悬空速度（X、Y 共用）</label>
+                <select id="axisSpeed" onchange="clearAxisCheck()" autocomplete="off" style="padding:6px;margin:6px 0" disabled>
+                  <option value="1" selected>1 mm/s</option>
+                  <option value="1.25">1.25 mm/s</option>
+                  <option value="1.5">1.5 mm/s</option>
+                  <option value="2">2 mm/s</option>
+                </select>
+              </div>
+              <label for="axisDistance">Y 单程距离</label>
+              <select id="axisDistance" onchange="clearAxisCheck();updateAxisCheck(liveState)" style="padding:6px;margin:6px 0" disabled>
+                <option value="5">5 mm</option>
+                <option value="10">10 mm</option>
+                <option value="20">20 mm</option>
+                <option value="40">40 mm</option>
+                <option value="80">80 mm</option>
+              </select>
+              <div>
+                <button class="btn-sm" onclick="previewAxisCheck('Y')">预览 +Y 往返</button>
+                <button id="previewX" class="btn-sm" onclick="previewAxisCheck('X')">预览 +X 对照 5 mm</button>
+              </div>
+              <div id="axisCheckPlan" role="status" style="margin:6px 0">预览不会运动。执行前请核对方向及起点。</div>
+              <button id="runAxisCheck" class="btn-sm btn-amber" disabled onclick="runAxisCheck()">执行悬空往返</button>
+              <p>对照时先保存 A 组，B 组需另行预览。结束后先 <a style="color:#93c5fd" href="/draw/trace.csv" target="_blank" rel="noopener">下载最近一次记录 CSV</a>，再核对笔尖变化。悬空测试最多 20,000 条，正常绘画保留末尾 2,000 条。新记录会替换上一次。</p>
+            </details>
+            <div style="font-size:12px;color:var(--muted);line-height:1.5;">
+              <div>状态: <span id="drawStatus" style="color:#93c5fd;">--</span></div>
+              <div>笔画数: <span id="drawStrokes" style="color:#34d399;">--</span> | 点数: <span id="drawPoints" style="color:#34d399;">--</span></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+<script src="app.js?v=16"></script>
+</body>
+</html>

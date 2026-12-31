@@ -1,0 +1,5 @@
+﻿file,speed_mm_s,samples,assumed_offset_length_mm,flange_dz_abs_peak_mm,axial_extra_z_abs_peak_mm,any_orientation_extra_z_bound_mm,axial_tip_dz_abs_peak_mm
+Y-v15-10mm-1mmps-165527.csv,1.0,2134,200,0.181394079,1.8857e-05,0.07907893,0.181400872
+Y-v15-10mm-1.25mmps-165600.csv,1.25,1734,200,0.214787839,2.0509e-05,0.095819853,0.214802316
+Y-v15-10mm-1.5mmps-165640.csv,1.5,1469,200,0.238824428,3.3133e-05,0.105302698,0.238843745
+Y-v15-10mm-2mmps-165706.csv,2.0,1135,200,0.285430482,5.0282e-05,0.127386985,0.285458575

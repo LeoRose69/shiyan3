@@ -1,0 +1,124 @@
+J23_ID === Master 0, Slave 2 ===
+J23_ID State: OP
+J23_ID   Vendor Id:       0x0000060a
+J23_ID   Product code:    0xed310001
+J23_ID   Revision number: 0x00000001
+J23_ID   Device name: Cobot ServoDrive
+J23_ID   CoE details:
+J23_ID     Enable SDO Info: no
+J23_ID === Master 0, Slave 3 ===
+J23_ID State: OP
+J23_ID   Vendor Id:       0x0000060a
+J23_ID   Product code:    0xed310001
+J23_ID   Revision number: 0x00000001
+J23_ID   Device name: Cobot ServoDrive
+J23_ID   CoE details:
+J23_ID     Enable SDO Info: no
+J23_INFO status idle powered True
+J23_INFO 2026-12-31T13:35:51+08:00
+J23_INFO   62116   62116  FF     99  13  0.0 web_robot.out
+J23_INFO   62116   62118  FF     99   6  0.8 web_robot.out
+J23_INFO   62116   62119  FF     99  15  0.0 web_robot.out
+J23_INFO   62116   62120  FF     99   5  0.0 web_robot.out
+J23_INFO   62116   62121  FF     99   5  0.0 web_robot.out
+J23_INFO   62116   62122  FF     99   5  0.0 web_robot.out
+J23_INFO   62116   62123  FF     99  10  0.0 web_robot.out
+J23_INFO   62116   62124  FF     99   5  0.0 web_robot.out
+J23_INFO   62116   62125  FF     99   6  0.0 web_robot.out
+J23_INFO   62116   62126  FF     99  15  0.0 web_robot.out
+J23_INFO   62116   62127  FF     99   9  0.0 web_robot.out
+J23_DOMAIN Domain0: LogBaseAddr 0x00000000, Size 121, WorkingCounter 24/24
+J23_INFO status idle powered True
+J23_DICT slave 2
+J23_DICT lines 0
+J23_INFO status idle powered True
+J23_DICT slave 3
+J23_DICT lines 0
+J23_DOMAIN Domain0: LogBaseAddr 0x00000000, Size 121, WorkingCounter 24/24
+J23_END object descriptions only
+J23_ID === Master 0, Slave 2 ===
+J23_ID State: OP
+J23_ID   Vendor Id:       0x0000060a
+J23_ID   Product code:    0xed310001
+J23_ID   Revision number: 0x00000001
+J23_ID   Device name: Cobot ServoDrive
+J23_ID   CoE details:
+J23_ID     Enable SDO Info: no
+J23_ID === Master 0, Slave 3 ===
+J23_ID State: OP
+J23_ID   Vendor Id:       0x0000060a
+J23_ID   Product code:    0xed310001
+J23_ID   Revision number: 0x00000001
+J23_ID   Device name: Cobot ServoDrive
+J23_ID   CoE details:
+J23_ID     Enable SDO Info: no
+J23_INFO status idle powered True
+J23_INFO 2026-12-31T13:37:23+08:00
+J23_READ J2 0x603f:0 uint16 0x0000 0
+J23_READ J3 0x603f:0 uint16 0x0000 0
+J23_FAIL J2 0x60f4:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x60f4:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J2 0x6062:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_READ J2 0x6077:0 int16 0x02d9 729
+J23_READ J3 0x6077:0 int16 0xff03 -253
+J23_FAIL J2 0x60c2:1 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x60c2:1 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J2 0x60c2:2 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x60c2:2 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J2 0x6065:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x6065:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J2 0x6066:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x6066:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_READ J2 0x100a:0 string Ver 003C/
+J23_READ J3 0x100a:0 string Ver 003C/
+J23_FAIL J2 0x60fb:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x60fb:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J2 0x60f9:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_END Read-only standard values. WC 24/24
+J23_ID === Master 0, Slave 2 ===
+J23_ID State: OP
+J23_ID   Vendor Id:       0x0000060a
+J23_ID   Product code:    0xed310001
+J23_ID   Revision number: 0x00000001
+J23_ID   Device name: Cobot ServoDrive
+J23_ID   CoE details:
+J23_ID     Enable SDO Info: no
+J23_ID === Master 0, Slave 3 ===
+J23_ID State: OP
+J23_ID   Vendor Id:       0x0000060a
+J23_ID   Product code:    0xed310001
+J23_ID   Revision number: 0x00000001
+J23_ID   Device name: Cobot ServoDrive
+J23_ID   CoE details:
+J23_ID     Enable SDO Info: no
+J23_INFO status idle powered True
+J23_INFO 2026-12-31T13:40:00+08:00
+J23_INFO pose [89.988, 37.91, 27.064, 25.032, -89.99, 0.019] xyz [-0.1909, 0.7242, 0.3084] powered True
+J23_READ J2 0x6064:0 int32 0x00025527 152871
+J23_READ J3 0x6064:0 int32 0x00022b84 142212
+J23_FAIL J2 0x6076:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x6076:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J2 0x6075:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x6075:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J2 0x6078:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x6078:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_READ J2 0x6074:0 int16 0x02ae 686
+J23_READ J3 0x6074:0 int16 0xff00 -256
+J23_READ J2 0x1009:0 string HW3.0
+J23_READ J3 0x1009:0 string HW3.0
+J23_FAIL J3 0x6062:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_FAIL J3 0x60f9:0 rc=1 SDO transfer aborted with code 0x06020000: This object does not exist in the object directory
+J23_READ J2 0x6077:0 int16 0x02c5 709
+J23_READ J2 0x6077:0 int16 0x028f 655
+J23_READ J2 0x6077:0 int16 0x02d5 725
+J23_READ J3 0x6077:0 int16 0xff01 -255
+J23_READ J2 0x6077:0 int16 0x02a1 673
+J23_READ J3 0x6077:0 int16 0xff02 -254
+J23_READ J2 0x6077:0 int16 0x02a6 678
+J23_READ J3 0x6077:0 int16 0xff04 -252
+J23_READ J2 0x603f:0 uint16 0x0000 0
+J23_READ J3 0x603f:0 uint16 0x0000 0
+J23_INFO pose [89.988, 37.909, 27.064, 25.032, -89.99, 0.019] xyz [-0.1909, 0.7242, 0.3084] powered True
+J23_INFO status idle powered True
+J23_INFO 2026-12-31T13:40:10+08:00
+J23_END static load readings. WC 24/24

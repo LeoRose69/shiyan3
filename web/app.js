@@ -682,6 +682,8 @@ function updateStatus(data) {
   document.getElementById('cur_x').textContent = data.tool_xyz[0].toFixed(6);
   document.getElementById('cur_y').textContent = data.tool_xyz[1].toFixed(6);
   document.getElementById('cur_z').textContent = data.tool_xyz[2].toFixed(6);
+  updateZWatch(data);
+  updateAxisCheck(data);
   document.getElementById('cur_rz').textContent = (data.tool_rpy[0] * 180 / Math.PI).toFixed(4) + '°';
   document.getElementById('cur_ry').textContent = (data.tool_rpy[1] * 180 / Math.PI).toFixed(4) + '°';
   document.getElementById('cur_rx').textContent = (data.tool_rpy[2] * 180 / Math.PI).toFixed(4) + '°';
@@ -722,6 +724,12 @@ function updateStatus(data) {
 }
 
 function updateConnectionStatus(ok, msg) {
+  if (!ok) {
+    freezeZWatch('连接中断');
+    updateAxisCheck(null);
+    const label = document.getElementById('zWatchNow');
+    if (label) label.textContent = '当前 Z 不可用';
+  }
   connected = ok;
   const dot = document.getElementById('connDot');
   const text = document.getElementById('connText');
@@ -1064,32 +1072,129 @@ async function confirmDrawAction(message) {
   return true;
 }
 
+// 只读观察用的是 /status 已有的法兰坐标，不发送控制命令。
+// 记录相对起点的位移，不能把它和后端“反馈减目标”的跟随偏差混用。
+let zWatch = null;
+function zFeedbackAvailable(data) {
+  const bus = data.ethercat;
+  return data.demo === true || (data.demo === false && bus?.link_up &&
+    bus.responding === 8 && bus.online_mask === 255 && bus.op_mask === 255);
+}
+
+function startZWatch() {
+  if (!freshStatus() || !zFeedbackAvailable(liveState))
+    return alert('位置反馈不可用，请检查连接和从站状态。');
+  if (liveState.busy || liveState.moving) return alert('请在静止时设定基准。');
+  // 后端 /status 坐标单位为米，保留到 0.0001 m。转成十分之一毫米，避免负零。
+  zWatch = { demo: liveState.demo, base: Math.round(liveState.tool_xyz[2] * 10000), low: 0, high: 0 };
+  document.getElementById('freezeZWatch').disabled = false;
+  document.getElementById('zWatchState').textContent = '观察中 · 停机后继续采样。约 0.1 秒一次，可能漏峰，不能测笔尖间隙。';
+  updateZWatch(liveState);
+}
+
+function freezeZWatch(reason = '已冻结') {
+  if (!zWatch) return;
+  zWatch = null;
+  document.getElementById('freezeZWatch').disabled = true;
+  document.getElementById('zWatchState').textContent = reason + ' · 保留上次结果。重新设定基准可开始新记录。';
+}
+
+function updateZWatch(data) {
+  const label = document.getElementById('zWatchNow');
+  if (!label) return;
+  if (!zFeedbackAvailable(data)) {
+    label.textContent = '当前 Z 不可用';
+    freezeZWatch('从站反馈不可用');
+    return;
+  }
+  const source = data.demo ? '演示' : '真机';
+  const z = Math.round(data.tool_xyz[2] * 10000);
+  const mm = n => (n / 10).toFixed(1);
+  label.textContent = `${source} · 当前 Z ${mm(z)} mm`;
+  if (!zWatch) return;
+  if (data.demo !== zWatch.demo) return freezeZWatch('数据来源已切换');
+  const change = z - zWatch.base;
+  zWatch.low = Math.min(zWatch.low, change);
+  zWatch.high = Math.max(zWatch.high, change);
+  document.getElementById('zWatchRange').textContent =
+    `${source}基准 ${mm(zWatch.base)} mm，末次变化 ${change > 0 ? '+' : ''}${mm(change)} mm，最多上升 ${mm(zWatch.high)} mm，最多下降 ${mm(-zWatch.low)} mm`;
+}
+
+const yCheckDistances = [5,10,20,40,80];
+const axisCheckSpeeds = [1,1.25,1.5,2];
 let axisCheckPlan = null;
-function previewAxisCheck(axis) {
-  const run = document.getElementById('runAxisCheck');
-  run.disabled = true;
+function clearAxisCheck(reason = '预览不会运动。执行前请核对方向及起点。') {
   axisCheckPlan = null;
-  if (!['X','Y'].includes(axis) || !freshStatus() || liveState.moving || liveState.busy)
-    return alert('请先连接后端并等待静止。');
+  const run = document.getElementById('runAxisCheck');
+  if (!run) return;
+  run.disabled = true;
+  run.textContent = '执行悬空往返';
+  document.getElementById('axisCheckPlan').textContent = reason;
+}
+
+function axisCheckReady(s) {
+  return s?.draw_trace_version === 4 && s.check_max_y_mm === 80 &&
+    typeof s.check_revision === 'string' && Number.isSafeInteger(s.check_sample_us) &&
+    s.powered && !s.moving && !s.busy && zFeedbackAvailable(s);
+}
+
+function axisCheckMatches(plan, s) {
+  return plan && axisCheckReady(s) && plan.demo === s.demo && plan.revision === s.check_revision &&
+    s.check_sample_us >= plan.stamp && s.check_sample_us-plan.stamp < 60000000 &&
+    plan.speed === Number(document.getElementById('axisSpeed').value) &&
+    (plan.axis === 'X' ? plan.distance === 5 :
+      plan.axis === 'Y' && plan.distance === Number(document.getElementById('axisDistance').value)) &&
+    plan.joints.every((q,i) => Math.abs(q-s.joints[i]) <= 0.05) &&
+    plan.xyz.every((v,i) => Math.abs(v-s.tool_xyz[i]) <= 0.0001);
+}
+
+function updateAxisCheck(s) {
+  const select = document.getElementById('axisDistance');
+  const speed = document.getElementById('axisSpeed');
+  if (!select || !speed) return;
+  const ready = axisCheckReady(s);
+  select.disabled = !ready;
+  speed.disabled = !ready;
+  const label = document.getElementById('axisCheckStage');
+  label.textContent = !s ? '未连接' : s.draw_trace_version !== 4 ? '诊断需要配套的 v15 后端，请勿混用版本。'
+    : !ready ? '请核对使能、从站和静止状态。'
+    : 'X 对照固定 5 mm。悬空速度独立于普通绘画，建议先低速，每次只执行一次往返。';
+  if (axisCheckPlan && !axisCheckMatches(axisCheckPlan, s))
+    clearAxisCheck('预览失效，请重新核对起点、距离和速度。');
+}
+
+function previewAxisCheck(axis) {
+  clearAxisCheck();
+  if (!['X','Y'].includes(axis) || !freshStatus() || !axisCheckReady(liveState))
+    return alert('请检查配套版本、连接、使能和静止状态。');
+  const distance = axis === 'X' ? 5 : Number(document.getElementById('axisDistance').value);
+  const speed = Number(document.getElementById('axisSpeed').value);
+  if (!axisCheckSpeeds.includes(speed)) return alert('请重新选择悬空速度。');
+  if (!yCheckDistances.includes(distance)) return alert('请重新选择单程距离。');
   const [x,y,z] = liveState.tool_xyz.map(v => v * 1000);
   const start = axis === 'X' ? x : y;
-  const plan = `${liveState.demo ? '演示' : '真机'} · 起点 (X, Y, Z) = (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}) mm，${axis} ${start.toFixed(1)} → ${(start+5).toFixed(1)} → ${start.toFixed(1)} mm`;
-  axisCheckPlan = { axis, plan, joints: liveState.joints.slice(), demo: liveState.demo };
+  const seconds = Math.ceil(2*distance/speed + 1.35);
+  const plan = `${liveState.demo ? '演示' : '真机'} · 起点 (X, Y, Z) = (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}) mm，${axis} ${start.toFixed(1)} → ${(start+distance).toFixed(1)} → ${start.toFixed(1)} mm。单程 ${distance} mm，${speed} mm/s，约 ${seconds} 秒。保持当前 Z，不会先抬笔。`;
+  axisCheckPlan = { axis, distance, speed, plan, joints: liveState.joints.slice(), xyz: liveState.tool_xyz.slice(),
+    demo: liveState.demo, revision: liveState.check_revision, stamp: liveState.check_sample_us };
   document.getElementById('axisCheckPlan').textContent = plan;
-  run.textContent = `执行 ${axis} 悬空往返`;
+  const run = document.getElementById('runAxisCheck');
+  run.textContent = `执行一次 +${axis} ${distance} mm 往返 · ${speed} mm/s`;
   run.disabled = false;
 }
 
 async function runAxisCheck() {
   const preview = axisCheckPlan;
-  axisCheckPlan = null;
-  document.getElementById('runAxisCheck').disabled = true;
-  if (!preview || !freshStatus() || preview.demo !== liveState.demo ||
-      preview.joints.some((q,i) => Math.abs(q-liveState.joints[i]) > 0.05))
+  clearAxisCheck('本次预览已用完。下次执行请重新预览。');
+  if (!freshStatus() || !axisCheckMatches(preview, liveState))
     return alert('起点或连接已变，请重新生成预览。');
-  if (!liveState.powered) return alert('未使能，诊断未运行。');
-  if (!await confirmDrawAction(`${preview.plan}\n单程 5 mm，1 mm/s，不会先抬笔。确认示教器和急停可用、周围无人、全程有足够净空？`)) return;
-  await sendMotion('/draw/short-' + preview.axis.toLowerCase(), { start_joints: preview.joints });
+  if (!await confirmDrawAction(`${preview.plan}\n请确认工具悬空、示教器和硬件急停可用、周围无人、全程及停止距离有足够净空。只执行本次 +${preview.axis} 单程 ${preview.distance} mm 往返？`)) return;
+  if (!axisCheckMatches(preview, liveState)) return alert('预览已失效，本次不运行。');
+  await sendMotion(`/draw/check/${preview.axis.toLowerCase()}-${preview.distance}`, {
+    preview_axis: preview.axis, preview_mm: preview.distance, preview_speed_mm_s: preview.speed,
+    start_joints: preview.joints, start_xyz: preview.xyz, source: preview.demo ? 'demo' : 'ethercat',
+    revision: preview.revision, preview_us: preview.stamp
+  });
 }
 
 async function drawStart() {

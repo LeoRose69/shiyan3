@@ -1,0 +1,87 @@
+full-home
+[绘画过渡] 绘画: 抬笔到横移高度 Z(mm) 258.5 -> 298
+[绘画过渡] 绘画 第1/21段 起点移动 Z(mm) 298.004 -> 298.004
+[绘画过渡] 绘画 第1/21段 落笔 Z(mm) 298.009 -> 288
+PC_ONLY mode=home points=914 segments=21
+Before start Z 258.5 mm
+[绘画诊断] 高度模式=固定高度 penZ=288mm press=0mm lift=10mm 高度点=0个
+[DrawYZ] stroke=1 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0058mm maxJoint=0.0007deg
+[DrawYZ] stroke=2 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0050mm maxJoint=0.0007deg
+[DrawYZ] stroke=3 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0045mm maxJoint=0.0007deg
+[DrawYZ] stroke=4 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0055mm maxJoint=0.0007deg
+[DrawYZ] stroke=5 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0055mm maxJoint=0.0007deg
+[DrawYZ] stroke=6 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0050mm maxJoint=0.0007deg
+[DrawYZ] stroke=7 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0050mm maxJoint=0.0007deg
+[DrawYZ] stroke=8 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0055mm maxJoint=0.0007deg
+[DrawYZ] stroke=9 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0054mm maxJoint=0.0007deg
+[DrawYZ] stroke=10 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0051mm maxJoint=0.0007deg
+[DrawYZ] stroke=11 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0054mm maxJoint=0.0007deg
+[DrawYZ] stroke=12 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0054mm maxJoint=0.0007deg
+[DrawYZ] stroke=13 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0058mm maxJoint=0.0007deg
+[DrawYZ] stroke=14 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0050mm maxJoint=0.0007deg
+[DrawYZ] stroke=15 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0054mm maxJoint=0.0007deg
+[DrawYZ] stroke=16 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0055mm maxJoint=0.0007deg
+[DrawYZ] stroke=17 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0058mm maxJoint=0.0007deg
+[DrawYZ] stroke=18 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0056mm maxJoint=0.0007deg
+[DrawYZ] stroke=19 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0057mm maxJoint=0.0007deg
+[DrawYZ] stroke=20 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0059mm maxJoint=0.0007deg
+[DrawYZ] stroke=21 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0059mm maxJoint=0.0007deg
+[绘画] 流程完成
+PC_ONLY completed=1 samples=131895 time_s=137.884 final_mm=136.372,557.004,297.999
+13 approaches, 13 pen downs, 21 drawing segments, 13 final lifts
+
+full-shortY
+[绘画过渡] 绘画 第1/21段 起点移动 Z(mm) 308.408 -> 308.408
+[绘画过渡] 绘画: 在起点上方降至预备高度 Z(mm) 308.412 -> 298
+[绘画过渡] 绘画 第1/21段 落笔 Z(mm) 297.999 -> 288
+PC_ONLY mode=shortY points=914 segments=21
+Before start Z 308.408 mm
+[绘画诊断] 高度模式=固定高度 penZ=288mm press=0mm lift=10mm 高度点=0个
+[DrawYZ] stroke=1 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0054mm maxJoint=0.0007deg
+[DrawYZ] stroke=2 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0052mm maxJoint=0.0007deg
+[DrawYZ] stroke=3 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0051mm maxJoint=0.0007deg
+[DrawYZ] stroke=4 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0068mm maxJoint=0.0007deg
+[DrawYZ] stroke=5 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0069mm maxJoint=0.0007deg
+[DrawYZ] stroke=6 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0055mm maxJoint=0.0007deg
+[DrawYZ] stroke=7 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0060mm maxJoint=0.0007deg
+[DrawYZ] stroke=8 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0071mm maxJoint=0.0007deg
+[DrawYZ] stroke=9 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0045mm maxJoint=0.0007deg
+[DrawYZ] stroke=10 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0059mm maxJoint=0.0007deg
+[DrawYZ] stroke=11 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0053mm maxJoint=0.0007deg
+[DrawYZ] stroke=12 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0058mm maxJoint=0.0007deg
+[DrawYZ] stroke=13 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0057mm maxJoint=0.0007deg
+[DrawYZ] stroke=14 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0051mm maxJoint=0.0007deg
+[DrawYZ] stroke=15 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0060mm maxJoint=0.0007deg
+[DrawYZ] stroke=16 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0068mm maxJoint=0.0007deg
+[DrawYZ] stroke=17 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0064mm maxJoint=0.0007deg
+[DrawYZ] stroke=18 Zcmd=[288.0000,288.0000]mm maxAbsDZ=0.0073mm maxJoint=0.0007deg
+[DrawYZ] stroke=19 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0074mm maxJoint=0.0007deg
+[DrawYZ] stroke=20 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0075mm maxJoint=0.0007deg
+[DrawYZ] stroke=21 Zcmd=[288.0000,288.0001]mm maxAbsDZ=0.0073mm maxJoint=0.0007deg
+[绘画] 流程完成
+PC_ONLY completed=1 samples=130319 time_s=136.344 final_mm=136.371,557.008,297.999
+13 approaches, 13 pen downs, 21 drawing segments, 13 final lifts
+
+lag-home
+[绘画过渡] 绘画: 抬笔到横移高度 Z(mm) 258.5 -> 298
+[绘画过渡] 绘画 第1/21段 起点移动 Z(mm) 298.006 -> 298.006
+[绘画过渡] 绘画 第1/21段 落笔 Z(mm) 298.065 -> 288
+PC_ONLY mode=home points=914 segments=21
+Before start Z 258.5 mm
+[绘画诊断] 高度模式=固定高度 penZ=288mm press=0mm lift=10mm 高度点=0个
+[运动] 错误: 绘画已请求停止: 第1段 跟随偏差越限，轴偏差峰值 0.244°，Y 487.85 mm，目标Z 288.000 mm，反馈Z 287.465 mm，偏差 -0.535 mm
+[DrawYZ] stroke=1 k=268 Ycmd=486.316 Zcmd=288.0001 Yfb=487.849 Zfb=287.4649 dZ=-0.5352 mm Xcmd=133.846 Xfb=134.061 phase=trip
+[DrawYZ] stop observation=1000.0ms maxAbsDZ=0.6712mm lastDZ=+0.0056mm
+PC_ONLY completed=0 samples=8563 time_s=10.2063 final_mm=133.852,486.273,288.006
+
+lag-shortY
+[绘画过渡] 绘画 第1/21段 起点移动 Z(mm) 308.408 -> 308.408
+[绘画过渡] 绘画: 在起点上方降至预备高度 Z(mm) 308.346 -> 298
+[绘画过渡] 绘画 第1/21段 落笔 Z(mm) 297.999 -> 288
+PC_ONLY mode=shortY points=914 segments=21
+Before start Z 308.408 mm
+[绘画诊断] 高度模式=固定高度 penZ=288mm press=0mm lift=10mm 高度点=0个
+[运动] 错误: 绘画已请求停止: 第1段 跟随偏差越限，轴偏差峰值 0.258°，Y 487.78 mm，目标Z 288.000 mm，反馈Z 287.409 mm，偏差 -0.592 mm
+[DrawYZ] stroke=1 k=274 Ycmd=486.162 Zcmd=288.0000 Yfb=487.776 Zfb=287.4085 dZ=-0.5915 mm Xcmd=133.846 Xfb=134.078 phase=trip
+[DrawYZ] stop observation=1000.0ms maxAbsDZ=0.7156mm lastDZ=+0.0051mm
+PC_ONLY completed=0 samples=6988 time_s=8.63151 final_mm=133.853,486.144,288.005

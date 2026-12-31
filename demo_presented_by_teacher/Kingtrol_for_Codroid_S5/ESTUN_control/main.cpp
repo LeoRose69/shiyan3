@@ -1284,13 +1284,14 @@ void init_robot_param()//初始化机器人电机、编码器与笛卡尔参数
 	
 	// 设置角度零点偏移的 inc 参数偏差值 218.364258 143.217773 120.256348 275.188293 81.048889 126.521301
 	// 240.235291 282.285461 66.478271 48.540344 225.788269 143.937378
-    // 170.746765 350.859375 133.239441 279.904175 101.445007 11.054993 
-	motor_pa.encoder.singleTurnEncoder[0] = -46.433029;
-	motor_pa.encoder.singleTurnEncoder[1] = 40.111771;
-	motor_pa.encoder.singleTurnEncoder[2] = -53.472519;
-	motor_pa.encoder.singleTurnEncoder[3] = 104.035721;
-	motor_pa.encoder.singleTurnEncoder[4] = -3.232040;
-	motor_pa.encoder.singleTurnEncoder[5] = 101.759491;
+    // 170.746765 350.859375 133.239441 279.904175 101.445007 11.054993
+	// ===== 2026-12-31 已改为新臂标定值 =====
+	motor_pa.encoder.singleTurnEncoder[0] = 39.702530;
+	motor_pa.encoder.singleTurnEncoder[1] = 142.877884;
+	motor_pa.encoder.singleTurnEncoder[2] = 70.585785;
+	motor_pa.encoder.singleTurnEncoder[3] = -5.778122;
+	motor_pa.encoder.singleTurnEncoder[4] = -29.757156;
+	motor_pa.encoder.singleTurnEncoder[5] = 18.001099;
 	
 	/*
 	motor_pa.encoder.singleTurnEncoder[0] = 0;

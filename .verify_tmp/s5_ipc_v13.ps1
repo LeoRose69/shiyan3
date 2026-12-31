@@ -1,0 +1,297 @@
+# Verified yq2-pc deployment. Back up first, compile as seuauto, test --demo-local before publishing.
+# The Windows OpenSSH client handles authentication in its own console.
+$ErrorActionPreference = 'Stop'
+$ipc = '192.168.137.27'
+$expected = 'SHA256:oO+yU4v4VlhTN1bs0Cslu9KWEQ2REHIutsI2SoOLXi8'
+$hostFile = Join-Path $env:TEMP 's5-yq2-20261231-ed25519.known_hosts'
+$ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
+$keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
+$report = Join-Path $env:TEMP ('s5-ipc-v13-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '.txt')
+$Host.UI.RawUI.WindowTitle = 'S5 - yq2-pc - v13 backup, isolated demo and update'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$contents = @(Get-Content -LiteralPath $hostFile)
+if ($contents.Count -ne 1 -or $contents[0] -notmatch '^192\.168\.137\.27 ssh-ed25519 [a-zA-Z0-9+/=]+$') { throw 'Unexpected host record' }
+$show = & $keygen -l -f $hostFile
+if ($LASTEXITCODE -ne 0 -or ($show -split ' ')[1] -cne $expected) { throw 'Unexpected host fingerprint' }
+
+$remote = @'
+export LC_ALL=C.UTF-8
+set -eu
+umask 077
+exec 2>&1
+test "$(hostname -s)" = yq2-pc && test "$(id -un)" = seuauto && test "$HOME" = /home/seuauto || exit 30
+cd /home/seuauto/桌面/shiyan3
+test "$(pwd -P)" = /home/seuauto/桌面/shiyan3 || exit 31
+printf 'HOST '; hostname; date -Is; uname -r
+df -h .
+idle() {
+  if pgrep -x 'web_robot.out|test.out' >/dev/null || ss -Hltn '( sport = :8080 or sport = :18089 )' | grep -q .; then
+    echo 'STOP: controller or port in use'; exit 32
+  fi
+}
+idle
+test -d web && test ! -L web || exit 33
+check_original() {
+sha256sum -c - <<'PRE'
+55992e659a5d7d08c663650d1afb7c10132bebb22ef5d4cfb300d6d988613fca  web_control.cpp
+ba4021f5439000dbd02ddc0c86e6cc64399331fa50f4c00d84c848bfea0b8310  web_robot.out
+b221e30e7650637d699cf7e8c9088c1ae8c3cab604c11d216eb79d9441f4f935  web/index.html
+570c794ad0299936babc59bfc8164da38f0a0796dcbfd260a5df82eb6be778f9  web/app.js
+PRE
+}
+check_original
+for f in web_control.cpp web_robot.out web/index.html web/app.js; do
+    test -f "$f" && test ! -L "$f" && test -w "$f" || exit 33
+    stat -c '%n owner=%U mode=%a bytes=%s' "$f"
+done
+for f in g++ python3 ss readelf; do command -v "$f"; done
+g++ -dumpfullversion
+readelf -d web_robot.out | grep -E 'libethercat|libMvCamera|libopencv' || true
+bdir=$(mktemp -d .s5-update-XXXXXXXX)
+echo "BACKUP_DIR=$PWD/$bdir"
+mkdir -p "$bdir/old/web" "$bdir/stage/web"
+cp -p web_control.cpp web_robot.out "$bdir/old/"
+cp -p web/index.html web/app.js "$bdir/old/web/"
+(cd "$bdir/old"; check_original; sha256sum web_control.cpp web_robot.out web/index.html web/app.js > SHA256SUMS)
+echo 'PASS prior files backed up'
+python3 -c 'import sys,pathlib,base64
+for name in ["web_control.cpp","web/index.html","web/app.js"]:
+    data=base64.b64decode(sys.stdin.buffer.readline().strip(),validate=True)
+    (pathlib.Path(sys.argv[1])/name).write_bytes(data)' "$bdir/stage"
+(
+cd "$bdir/stage"
+sha256sum -c - <<'NEW'
+a32b59e04f6b233f998bbb72b1f7a98968c5dd8bf8db9992f347ac829b8fb416  web_control.cpp
+f8c950e70217f829fcce9da928f29b367b81bccb70195a19ee1f112bcadf958b  web/index.html
+326a46a8dbd706136d029ae02b018022a2982bd10c1f835a57976ba1282c96c8  web/app.js
+NEW
+)
+for f in web_control.cpp web/index.html web/app.js; do
+  diff -u "$f" "$bdir/stage/$f" >> "$bdir/changes.diff" || test "$?" = 1
+  chmod --reference="$f" "$bdir/stage/$f"
+done
+sha256sum -c - <<'SUMS'
+1e8c05b93ab2403dc93d0e65cfc04b93a21c83c429ff34a3368b0bf55b2dad35  axis.cpp
+5e18943b2b8575451d3ed643cc04debd2e2278ebe860a9cb6d43bad59ff2d9e8  axis.h
+9e0b1c2730d1abf88127fb04fc32672b960da815e83a8a813a421521b893fd53  general_6s_new.cpp
+74b167397356f98e6c52068691621cadc4ab834daa9f423de369c32dead463ed  general_6s.h
+0e4b2aeacf9865949cb159428deed10a2b80b9d4c6f38d1c3f098aa87616194e  roscomm.cpp
+f259536c710903294c62b745807f8e138f6263c6d74eac749ca88c58ca38f08e  roscomm.h
+a2474e9a0461433d8cfbdbc3be70a1f8e480f518f95adddbf49287c8457a01b1  vision_detect.cpp
+1e5e2aa69614a8ee815e808494b8601eed471a6ceb71afe852cdea4d4f53c335  vision_detect.h
+eef0567d2adc2b280c273c2fda2417da0f263292acf87bc8622545590c8943e8  ecrt.h
+ee063c204671348bbf43c33d99b1e97617102b3631a48e3658fa7def48fca31d  httplib.h
+SUMS
+sha256sum axis.cpp axis.h general_6s_new.cpp general_6s.h roscomm.cpp roscomm.h vision_detect.cpp vision_detect.h ecrt.h httplib.h > "$bdir/input.sha256"
+for f in teach_points.txt draw_path.csv vision_calib.txt; do
+  if test -f "$f"; then sha256sum "$f" >> "$bdir/input.sha256"; fi
+done
+echo 'START native build'
+set -- -std=c++11 -O2 -pthread -I. "$bdir/stage/web_control.cpp" vision_detect.cpp general_6s_new.cpp axis.cpp roscomm.cpp -o "$bdir/stage/web_robot.out" -lrt /usr/lib/x86_64-linux-gnu/libethercat.so.1
+if readelf -d web_robot.out | grep -q 'libMvCameraControl'; then
+    echo 'HAVE_VISION=1 preserving MVS and OpenCV'
+    pkg-config --modversion opencv4
+    set -- "$@" -DHAVE_VISION=1 -I/opt/MVS/include -L/opt/MVS/lib/64 -Wl,-rpath,/opt/MVS/lib/64 -lMvCameraControl $(pkg-config --cflags --libs opencv4)
+else
+    echo 'HAVE_VISION=0 previous executable has no MVS dependency'
+fi
+printf '%s\n' "$@" > "$bdir/build.args"
+if ! nice -n 10 g++ "$@" > "$bdir/build.log" 2>&1; then tail -65 "$bdir/build.log"; exit 34; fi
+tail -10 "$bdir/build.log"
+readelf -d "$bdir/stage/web_robot.out" | grep -E 'libethercat|libMvCamera|libopencv'
+if readelf -d web_robot.out | grep -q libMvCameraControl; then readelf -d "$bdir/stage/web_robot.out" | grep -q libMvCameraControl; fi
+chmod --reference=web_control.cpp "$bdir/stage/web_control.cpp"
+chmod --reference=web_robot.out "$bdir/stage/web_robot.out"
+echo 'START isolated demo test'
+idle
+(
+cd "$bdir/stage"
+python3 -u - <<'PYSMOKE'
+import csv, hashlib, http.client, io, json, math, os, pathlib, subprocess, tempfile, time
+from pathlib import Path
+
+def check(ok, reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+with tempfile.TemporaryDirectory(prefix="demo-", dir=".") as tmp:
+    # Only the staged binary and a copy of the two static pages are visible to the test.
+    work = Path(tmp)
+    (work/"web").mkdir()
+    for f in ["web/index.html","web/app.js"]:
+        (work/f).write_bytes(Path(f).read_bytes())
+    exe = Path("web_robot.out").resolve()
+    log = open("demo.log","wb")
+    p = subprocess.Popen([str(exe),"--demo","--demo-local"],cwd=work,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT)
+    def get(path, data=None, code=200):
+        check(p.poll() is None, "demo exited unexpectedly")
+        conn = http.client.HTTPConnection("127.0.0.1",18089,timeout=3)
+        try:
+            if data is None:
+                conn.request("GET",path)
+            else:
+                conn.request("POST",path,json.dumps(data,separators=(",",":")),{"Content-Type":"application/json"})
+            r=conn.getresponse()
+            body=r.read()
+            check(r.status==code, (path,r.status,body[:100]))
+            return body
+        finally:
+            conn.close()
+    def status():
+        s=json.loads(get("/status"))
+        check(s["demo"] is True and s["ethercat"] is None and s["draw_trace_version"]==2,"not the expected isolated demo")
+        return s
+    def post(path,data,expect=True):
+        status()
+        r=json.loads(get(path,data))
+        check(r["ok"] is expect,(path,r))
+        return r
+    def wait(pred,seconds=32):
+        deadline=time.monotonic()+seconds
+        while time.monotonic()<deadline:
+            time.sleep(.04)
+            s=status()
+            if pred(s):return s
+        raise RuntimeError(("demo timeout",s.get("last_error"),s.get("draw_text")))
+    try:
+        for _ in range(100):
+            time.sleep(.07)
+            listeners=subprocess.check_output(["ss","-Hltnp","sport = :18089"],text=True).splitlines()
+            if listeners:break
+            check(p.poll() is None,"demo not running")
+        check(len(listeners)==1 and "127.0.0.1:18089" in listeners[0] and ("pid=%d,"%p.pid) in listeners[0],("unexpected listener",listeners))
+        print("LOOPBACK_ONLY",listeners[0])
+        s=status()
+        check(not s["powered"] and not s["busy"],"unexpected initial state")
+        check(b"app.js?v=13" in get("/index.html") and b"/draw/check/" in get("/app.js?v=13"),"wrong frontend")
+        get("/draw/trace.csv",code=404)
+        def body(s):
+            return {"start_joints":s["joints"],"start_xyz":s["tool_xyz"],"source":"demo","revision":s["check_revision"],"preview_us":s["check_sample_us"]}
+        post("/draw/check/y-5",body(s),False)
+        check(not status()["powered"],"unpowered guard")
+        print("PASS v13, empty trace, unpowered guard")
+        goal=[59.996,.332,82.706,6.961,-89.999,.002]
+        post("/movej",{"joints":goal,"speed":40})
+        wait(lambda s:s["powered"] and not s["busy"] and not s["moving"] and abs(s["tool_xyz"][1]-.5233)<.0002)
+        start=status()
+        for path in ["/draw/short-y","/draw/y-return","/draw/check/y-10","/draw/check/y-80"]:
+            post(path,body(start),False)
+        for bad in [dict(start_joints=[0]*6),dict(source="ethercat"),dict(revision="0"),dict(preview_us=0)]:
+            post("/draw/check/y-5",dict(body(start),**bad),False)
+        print("PASS mixed versions, stale start, wrong source, expiry, skip guards")
+        for axis,mm in [("x",5),("y",5),("y",10)]:
+            start=status()
+            post("/draw/check/%s-%d"%(axis,mm),body(start))
+            wait(lambda s:s["busy"],3)
+            post("/draw/check/y-5",body(start),False)
+            end=wait(lambda s: not s["moving"] and not s["busy"],40)
+            check(end["check_max_y_mm"]==(5 if axis=="x" else mm*2),("unexpected stage",end))
+            check(not end["last_error"] and "往返诊断完成" in end["draw_text"], end["last_error"] or end["draw_text"])
+            check(max(abs(x-y) for x,y in zip(start["tool_xyz"],end["tool_xyz"]))<.0002,"return to origin failed")
+            raw=get("/draw/trace.csv").decode()
+            rows=list(csv.DictReader(io.StringIO(raw)))
+            check(len(rows)>200*mm and rows[0]["stroke"]=="1" and rows[-1]["stroke"]=="2" and all(len(r)==31 and r["mode"]==axis.upper() and r["source"]=="demo" for r in rows),"bad trace")
+            check(all(float(r["t_ms"])<float(n["t_ms"]) for r,n in zip(rows,rows[1:])),"non-monotonic time")
+            peak=max(abs(float(r["dZ_mm"])) for r in rows)
+            delta=max(float(r[axis.upper()+"cmd_mm"]) for r in rows)-float(rows[0][axis.upper()+"cmd_mm"])
+            check(peak<.01 and abs(delta-mm)<.01,"height or travel mismatch")
+            for n in ("1","2"):
+                holds=[float(r["t_ms"]) for r in rows if r["phase"]=="hold" and r["stroke"]==n]
+                check(len(holds)>15 and holds[-1]-holds[0]>440,"missing endpoint observation")
+            print("PASS",axis,"rows",len(rows),"travel_mm",round(delta,5),"peak_dZ_mm",peak)
+        post("/draw/check/y-20",body(status()))
+        wait(lambda s:s["busy"] and s["moving"],4)
+        time.sleep(.38)
+        post("/stop",{})
+        stop=wait(lambda s:not s["busy"] and not s["moving"],3)
+        time.sleep(.25)
+        check(status()["joints"]==stop["joints"],"unexpected motion after stop")
+        check(status()["check_max_y_mm"]==5,"stop reset")
+        post("/draw/check/y-10",body(status()),False)
+        post("/power",{"on":False})
+        wait(lambda s:not s["powered"],3)
+        print("PASS simulated stop and power off")
+    finally:
+        if p.poll() is None:
+            p.terminate()
+            try:p.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        log.close()
+    check(not subprocess.check_output(["ss","-Hltn","sport = :18089"]).strip(),"demo port still active")
+    print("PASS demo terminated")
+PYSMOKE
+) || { echo 'Demo failed, no deployment'; tail -15 "$bdir/stage/demo.log"; exit 35; }
+echo 'PASS all isolated checks; rechecking originals'
+check_original
+sha256sum -c "$bdir/input.sha256"
+(cd "$bdir/stage"; sha256sum web_control.cpp web_robot.out web/index.html web/app.js > ../new.sha256)
+idle
+python3 - "$bdir" <<'PUBLISH'
+from pathlib import Path
+import os,sys,shutil
+directory=Path(sys.argv[1])
+files=["web_control.cpp","web/app.js","web/index.html","web_robot.out"]
+def verify(root,manifest):
+    import hashlib
+    for entry in manifest.read_text().splitlines():
+        want,name=entry.split()
+        f=Path(root)/name
+        if f.is_symlink() or name not in files or hashlib.sha256(f.read_bytes()).hexdigest()!=want:
+            raise RuntimeError("changed file: "+name)
+verify(".",directory/"old"/"SHA256SUMS")
+verify(directory/"stage",directory/"new.sha256")
+installed=[]
+try:
+    for name in files:
+        os.replace(directory/"stage"/name,name)
+        installed.append(name)
+    verify(".",directory/"new.sha256")
+except BaseException:
+    for name in reversed(installed):
+        shutil.copy2(directory/"old"/name,directory/"stage"/("rollback-"+Path(name).name))
+        os.replace(directory/"stage"/("rollback-"+Path(name).name),name)
+    raise
+PUBLISH
+sha256sum -c "$bdir/new.sha256"
+sha256sum web_control.cpp web_robot.out web/index.html web/app.js
+(cd "$bdir/old"; sha256sum -c SHA256SUMS)
+sha256sum -c "$bdir/input.sha256"
+ss -Hltn '( sport = :8080 or sport = :18089 )'
+df -h .
+date -Is
+echo DEPLOY_VERIFIED
+'@
+$remote = $remote.Replace([string][char]13, '')
+$opts = @('-4','-T','-F','none','-o','StrictHostKeyChecking=yes','-o','HostKeyAlgorithms=ssh-ed25519',
+    '-o','GlobalKnownHostsFile=none','-o',('UserKnownHostsFile='+$hostFile.Replace('\','/')),
+    '-o','ConnectTimeout=8','-o','UpdateHostKeys=no','-o','ForwardAgent=no','-o','ClearAllForwardings=yes',
+    '-o','ForwardX11=no','-o','PreferredAuthentications=password','-o','NumberOfPasswordPrompts=1')
+Write-Host "Verified host: $show"
+Write-Host 'Only enter your Linux password at the OpenSSH password prompt. It will not echo.'
+Write-Host 'Update v13 source, two webpages and executable only after backup and local demo tests. No live robot.'
+# PowerShell 7.3+ preserves quotes in the fixed remote command.
+if ($PSVersionTable.PSVersion -lt [version]'7.3') { throw 'This helper uses PowerShell 7.3 or later.' }
+$PSNativeCommandArgumentPassing = 'Standard'
+$root = Split-Path -Parent $PSScriptRoot
+$inputs = [ordered]@{
+    'web_control.cpp' = 'a32b59e04f6b233f998bbb72b1f7a98968c5dd8bf8db9992f347ac829b8fb416'
+    'web/index.html' = 'f8c950e70217f829fcce9da928f29b367b81bccb70195a19ee1f112bcadf958b'
+    'web/app.js' = '326a46a8dbd706136d029ae02b018022a2982bd10c1f835a57976ba1282c96c8'
+}
+$lines = foreach ($f in $inputs.Keys) {
+    $p=Join-Path $root $f
+    $bytes=[IO.File]::ReadAllBytes($p)
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ne $inputs[$f]) { throw "PC file changed: $f" }
+    [Convert]::ToBase64String($bytes)
+}
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+$lines | & $ssh @opts "seuauto@$ipc" $remote | Tee-Object -FilePath $report
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "SSH or report failed: $LASTEXITCODE"
+    Start-Sleep -Seconds 10
+    exit 1
+}
+Write-Host "SSH session finished. Local report: $report"
+Start-Sleep -Seconds 4
